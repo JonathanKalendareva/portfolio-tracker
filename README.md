@@ -73,8 +73,7 @@ When you are happy with Sandbox:
 
 1. In the Plaid Dashboard, **request Production access**. Plaid asks for a company profile and a
    short security questionnaire; as an individual you describe yourself and your personal use.
-   Plaid's free tier for this has allowed a limited number of real connections (10 at the time of
-   writing); check **Dashboard → Plans** for what your account gets.
+   Your plan decides how many real connections you get: check **Dashboard → Plans**.
 2. Make sure **Transactions**, **Investments** and **Liabilities** are enabled for your account.
    Some large banks need extra steps in the Dashboard before they appear in the bank list (Plaid
    shows these under the institution's status).
@@ -119,6 +118,16 @@ Everything is in `data/` (git ignores it):
 **Accounts → Export** downloads transactions, holdings, accounts, debts or net-worth history as CSV
 or JSON. Disconnecting an institution deletes its data from the app, so export first if you want it.
 
+## Using this responsibly
+
+You are the Plaid developer for your own copy, so Plaid's
+[Developer Policy](https://plaid.com/developer-policy/) applies to you:
+
+- **Keep your keys to yourself.** Never commit, publish or share your Client ID, secret or `.env`.
+- **Use it for your own accounts.** Don't host it for other people or let others use your Plaid
+  account; anyone else who wants it should run their own copy with their own keys.
+- **Encrypt your disk** (see below). Plaid requires stored financial data to be encrypted.
+
 ## Privacy and security
 
 - The server binds to **127.0.0.1** only. Pages are served with a strict Content-Security-Policy
@@ -128,6 +137,10 @@ or JSON. Disconnecting an institution deletes its data from the app, so export f
 - **Access tokens** are encrypted (AES-256-GCM). On macOS the key is in your Keychain under
   "Portfolio Tracker Plaid"; elsewhere it is a file in `data/` readable by your user only. No page
   or API answer ever carries a token.
+- **Turn on full-disk encryption.** The app encrypts the access tokens, but what Plaid sends
+  (accounts, transactions, holdings) is kept in `data/` as plain files readable only by your user.
+  Full-disk encryption covers them: on macOS turn on **FileVault** (System Settings → Privacy &
+  Security → FileVault); on Windows BitLocker or Device Encryption; on Linux LUKS.
 - Nothing can move money: the app asks for no transfer, payment or account-number products.
 - Outside Plaid, two requests leave your machine: the live metal spot price
   (`api.gold-api.com`) and past daily prices (the free
