@@ -12,6 +12,10 @@ Views: **Net worth** (with a history line, rebuilt back to two years from your r
 
 No install step and no dependencies: one Node.js server and plain web pages.
 
+> **Built for macOS.** It is made and tested on a Mac: the Keychain keeps the key that encrypts
+> your Plaid tokens, and there is an optional Dock app. It also runs on Linux and Windows with a
+> key file in place of the Keychain and no Dock app, but those are untested.
+
 > **You bring your own Plaid account.** This repository is software, not a service: each person
 > who runs it signs up with Plaid, uses their own keys, and is Plaid's customer under Plaid's terms.
 > The app talks only to the Plaid account whose keys you give it.
