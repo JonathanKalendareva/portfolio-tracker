@@ -12,6 +12,18 @@ Views: **Net worth** (with a history line, rebuilt back to two years from your r
 
 No install step and no dependencies: one Node.js server and plain web pages.
 
+![Net worth: the total, a year of history and the split into cash, investments, gold and debts](docs/screenshots/networth.png)
+
+<details>
+<summary>More screenshots (Plaid's Sandbox test bank and made-up purchases)</summary>
+
+![Spending by category for the month, with a searchable list of transactions](docs/screenshots/spending.png)
+![Investments: holdings with cost basis and gain, split into retirement and the rest](docs/screenshots/investments.png)
+![Subscriptions and bills on a five-week calendar](docs/screenshots/subscriptions.png)
+![Gold: melt value, what was paid, and gain against the spot price on each purchase day](docs/screenshots/gold.png)
+
+</details>
+
 > **Built for macOS.** It is made and tested on a Mac: the Keychain keeps the key that encrypts
 > your Plaid tokens, and there is an optional Dock app. It also runs on Linux and Windows with a
 > key file in place of the Keychain and no Dock app, but those are untested.
