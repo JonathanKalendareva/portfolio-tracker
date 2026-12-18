@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Portfolio Tracker · Add a bank or brokerage</title>
+  <link rel="icon" type="image/png" href="/ui/wada/ingot.png">
+  <link rel="stylesheet" href="/ui/wada/app.css">
+  <script src="/ui/wada/palettes.js"></script>
+  <!-- Plaid Link: served by Plaid only (it cannot be bundled), and allowed on this page alone -->
+  <script src="https://cdn.plaid.com/link/v2/stable/link-initialize.js"></script>
+</head>
+<!-- The one page that runs Plaid's script. It shows no balances and no gold: only the names of the
+     institutions already connected, so a second connection to one of them is not made by mistake. -->
+<body>
+  <header class="top"><div class="wrap">
+    <a class="brand" href="/ui/wada/#/accounts"><img class="ingot" src="/ui/wada/ingot.png" alt="" width="34" height="34">Portfolio Tracker</a>
+    <span class="envtag" id="envtag" hidden>Sandbox</span>
+    <a class="btn plain compact" href="/ui/wada/#/accounts" style="margin-left:auto">Back to Accounts</a>
+  </div></header>
+
+  <div class="wrap">
+    <main class="connect" id="main" tabindex="-1">
+      <section class="card connect-card" aria-labelledby="title">
+        <div id="ask">
+          <h1 id="title">Add a bank or brokerage</h1>
+          <p class="lede" id="lede">You sign in on Plaid’s window, instantly. Portfolio Tracker never sees your password.</p>
+          <ul class="facts" id="facts"></ul>
+          <div class="have" id="have" hidden></div>
+          <p class="err block" id="error" role="alert" hidden></p>
+          <!-- asked when the institution is connected already (connect.js askSame) -->
+          <div class="have" id="same" role="group" aria-labelledby="same-text" hidden>
+            <p id="same-text"></p>
+            <div class="btns" style="margin-top:12px">
+              <button class="btn plain" type="button" id="same-no">Same login: go to Accounts</button>
+              <button class="btn solid" type="button" id="same-yes">Add it</button>
+            </div>
+          </div>
+          <div class="btns" id="ask-btns">
+            <a class="btn plain" href="/ui/wada/#/accounts">Cancel</a>
+            <button class="btn solid" type="button" id="go" disabled>Getting Plaid ready…</button>
+          </div>
+        </div>
+        <div class="done" id="done" role="status" hidden></div>
+      </section>
+    </main>
+  </div>
+
+  <script type="module" src="connect.js"></script>
+</body>
+</html>

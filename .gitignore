@@ -1,0 +1,10 @@
+# Your data and your keys: never commit these
+data/
+.env
+.env.*
+!.env.example
+
+# Builds and system files
+Portfolio Tracker.app/
+.DS_Store
+node_modules/

@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Portfolio Tracker</title>
+  <link rel="icon" type="image/png" href="ingot.png">
+  <link rel="stylesheet" href="app.css">
+  <script src="palettes.js"></script>
+  <!-- the colours this browser used last, before the first paint -->
+  <script src="boot.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="top"><div class="wrap">
+    <a class="brand" href="#/networth"><img class="ingot" src="ingot.png" alt="" width="34" height="34">Portfolio Tracker</a>
+    <span class="envtag" id="envtag" hidden title="Plaid's Sandbox: test banks and made-up data">Sandbox</span>
+    <nav class="tabs" aria-label="Views">
+      <span class="pill" aria-hidden="true"></span>
+      <a class="tab" href="#/networth" data-route="networth">Net worth</a>
+      <a class="tab" href="#/spending" data-route="spending">Spending</a>
+      <a class="tab" href="#/investments" data-route="investments">Investments</a>
+      <a class="tab" href="#/liabilities" data-route="liabilities">Debts</a>
+      <a class="tab" href="#/subscriptions" data-route="subscriptions">Subscriptions</a>
+      <a class="tab" href="#/dashboard" data-route="dashboard">Gold</a>
+      <a class="tab" href="#/holdings" data-route="holdings">Purchases</a>
+      <a class="tab" href="#/accounts" data-route="accounts">Accounts</a>
+    </nav>
+    <div class="spot" id="spot"></div>
+    <button class="iconbtn" id="refresh" type="button" aria-label="Refresh the spot price and the accounts" title="Refresh the spot price and the accounts">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg>
+    </button>
+    <button class="btn plain compact" id="palette-btn" type="button" popovertarget="palette">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h6.5M12.5 4.5H14M2 11.5h1.5M7.5 11.5H14"/><circle cx="10.5" cy="4.5" r="2"/><circle cx="5.5" cy="11.5" r="2"/></svg>Settings
+    </button>
+  </div></header>
+
+  <!-- the settings: theme, colours and motion. What is chosen here is kept on the server -->
+  <div class="pop" id="palette" popover aria-label="Settings">
+    <p class="pop-hd" id="theme-hd">Theme</p>
+    <div class="choice" id="themes" role="group" aria-labelledby="theme-hd"></div>
+    <p class="pop-hd" id="gl-hd">Gain and loss</p>
+    <div class="choice" id="gainloss" role="group" aria-labelledby="gl-hd"></div>
+    <p class="pop-hd" id="motion-hd">Motion</p>
+    <div class="choice" id="motions" role="group" aria-labelledby="motion-hd"></div>
+    <p class="hint" id="motion-note" hidden>Reduce Motion is on in System Settings, so the app stays still.</p>
+    <p class="pop-hd" id="pairs-hd">Allocation colours <span>bars and coins</span></p>
+    <div class="combos" id="pairs" role="group" aria-labelledby="pairs-hd"></div>
+    <p class="pop-hd" id="combo-hd">Colour combination <span>after Sanzo Wada</span></p>
+    <div class="combos" id="combos" role="group" aria-labelledby="combo-hd"></div>
+  </div>
+
+  <div class="wrap">
+    <p class="banner" id="banner" role="status" hidden></p>
+
+    <main id="main" tabindex="-1">
+      <!-- the money views: ui/wada/finance.js draws them -->
+      <section id="view-networth" aria-label="Net worth" hidden></section>
+      <section id="view-spending" aria-label="Spending" hidden></section>
+      <section id="view-investments" aria-label="Investments" hidden></section>
+      <section id="view-liabilities" aria-label="Debts" hidden></section>
+      <section id="view-subscriptions" aria-label="Subscriptions" hidden></section>
+      <section id="view-accounts" aria-label="Accounts" hidden></section>
+
+      <section id="view-dashboard" aria-label="Gold" hidden></section>
+
+      <section id="view-holdings" aria-label="Purchases" hidden>
+        <div class="pagehd">
+          <h1>Purchases</h1>
+          <span class="meta" id="holdmeta"></span>
+          <div class="tools">
+            <label class="search">
+              <span class="sr">Search purchases</span>
+              <svg viewBox="0 0 14 14" aria-hidden="true"><circle cx="6" cy="6" r="4"/><path d="M9.2 9.2L12.5 12.5"/></svg>
+              <input type="search" id="search" placeholder="Search name, dealer, storage…" autocomplete="off">
+            </label>
+            <button class="btn plain" type="button" data-act="import">Import</button>
+            <a class="btn plain" href="/api/export" download>Export</a>
+            <button class="btn plain" type="button" data-act="print" title="Print what is shown, or save it as a PDF from the print window">Print</button>
+            <button class="btn solid" type="button" id="add-btn" data-act="add" data-focus="add">
+              <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 2v10M2 7h10"/></svg>Add purchase
+            </button>
+          </div>
+        </div>
+
+        <!-- what a dashboard row narrowed the table to -->
+        <div class="filters" id="filters" hidden></div>
+        <!-- on paper only: the date, the spot prices used and what is shown -->
+        <div class="print-only" id="print-head"></div>
+
+        <div class="cols" id="cols">
+          <section class="card tablecard" id="table" aria-label="Purchases"></section>
+
+          <!-- one form for adding and for changing a purchase -->
+          <aside class="card panel" id="panel" aria-labelledby="panel-title" hidden>
+            <form id="form" novalidate>
+              <div class="panel-hd">
+                <h2 id="panel-title">Add a purchase</h2>
+                <button class="iconbtn bare" type="button" data-act="close" aria-label="Close the form">
+                  <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8"/></svg>
+                </button>
+              </div>
+
+              <label class="field" id="preset-field"><span>Common bars and coins</span>
+                <span class="select"><select id="f-preset"></select></span>
+              </label>
+              <label class="field"><span>Product</span>
+                <input type="text" id="f-name" name="name" autocomplete="off" maxlength="120" aria-describedby="e-name">
+                <span class="err" id="e-name" hidden></span>
+              </label>
+              <fieldset class="field"><legend>Form</legend>
+                <div class="choice" id="f-form"></div>
+              </fieldset>
+              <div class="two">
+                <label class="field"><span>Metal</span>
+                  <span class="select"><select id="f-metal" name="metal"></select></span>
+                </label>
+                <label class="field"><span>Quantity</span>
+                  <input type="number" id="f-qty" name="qty" min="0" step="any" inputmode="decimal" aria-describedby="e-qty">
+                  <span class="err" id="e-qty" hidden></span>
+                </label>
+              </div>
+              <div class="two">
+                <label class="field"><span>Fine weight, each</span>
+                  <span class="join">
+                    <input type="number" id="f-weight" name="weight" min="0" step="any" inputmode="decimal" aria-describedby="e-weight">
+                    <span class="select"><select id="f-unit" name="weightUnit" aria-label="Unit of weight"><option value="oz">oz</option><option value="g">g</option><option value="kg">kg</option></select></span>
+                  </span>
+                  <span class="err" id="e-weight" hidden></span>
+                </label>
+                <label class="field"><span>Paid, each ($)</span>
+                  <input type="number" id="f-cost" name="costPerUnit" min="0" step="any" inputmode="decimal" placeholder="0.00" aria-describedby="e-cost">
+                  <span class="err" id="e-cost" hidden></span>
+                </label>
+              </div>
+              <!-- a gift: no price paid and no purchase day, so the three fields below and beside go hollow -->
+              <label class="check" id="gift-field"><input type="checkbox" id="f-gift" name="gift" aria-describedby="h-spot"><span>Gift</span></label>
+              <div class="two">
+                <label class="field"><span>Bought</span>
+                  <input type="date" id="f-date" name="date">
+                </label>
+                <label class="field"><span>Spot that day ($ per oz)</span>
+                  <input type="number" id="f-spot" min="0" step="any" inputmode="decimal" placeholder="Looked up" aria-describedby="h-spot e-spot">
+                  <span class="err" id="e-spot" hidden></span>
+                </label>
+              </div>
+              <p class="hint" id="h-spot"></p>
+              <div class="two">
+                <label class="field"><span>Dealer</span>
+                  <input type="text" id="f-dealer" name="dealer" autocomplete="off" maxlength="80" list="dealers">
+                </label>
+                <label class="field"><span>Mint</span>
+                  <input type="text" id="f-mint" name="mint" autocomplete="off" maxlength="80" list="mints">
+                </label>
+              </div>
+              <!-- beside where it is kept: a bar's serial number, or the year on a coin -->
+              <div class="two" id="kept-row">
+                <label class="field"><span>Storage location</span>
+                  <input type="text" id="f-storage" name="storage" autocomplete="off" maxlength="80" list="storages">
+                </label>
+                <label class="field" id="serial-field"><span>Serial number</span>
+                  <input type="text" id="f-serial" name="serial" autocomplete="off" maxlength="80">
+                </label>
+                <label class="field" id="year-field"><span>Year on the coin</span>
+                  <input type="number" id="f-year" name="year" min="1" step="1" inputmode="numeric" aria-describedby="e-year">
+                  <span class="err" id="e-year" hidden></span>
+                </label>
+              </div>
+              <label class="check" id="sealed-field"><input type="checkbox" id="f-sealed" name="sealed"><span>Sealed in assay</span></label>
+              <label class="field"><span>Notes</span>
+                <textarea id="f-notes" name="notes" rows="2" maxlength="500"></textarea>
+              </label>
+              <datalist id="dealers"></datalist>
+              <datalist id="mints"></datalist>
+              <datalist id="storages"></datalist>
+
+              <dl class="reckon" id="reckon"></dl>
+              <p class="err block" id="e-form" role="alert" hidden></p>
+              <div class="btns">
+                <button class="btn plain" type="button" data-act="close">Cancel</button>
+                <button class="btn solid" type="submit" id="save">Save purchase</button>
+              </div>
+            </form>
+          </aside>
+        </div>
+        <p class="print-only" id="print-foot"></p>
+      </section>
+    </main>
+  </div>
+
+  <!-- import: add to the stack, or replace it (asked twice) -->
+  <dialog class="dialog" id="import-dialog" aria-labelledby="import-title">
+    <h2 id="import-title">Import a backup</h2>
+    <div id="import-ask">
+      <p id="import-found"></p>
+      <p class="muted">Adding skips anything already in your stack. Replacing removes what is there now.</p>
+      <div class="btns">
+        <button class="btn plain" type="button" data-act="import-cancel">Cancel</button>
+        <button class="btn plain" type="button" data-act="import-replace">Replace my stack</button>
+        <button class="btn solid" type="button" data-act="import-merge">Add to my stack</button>
+      </div>
+    </div>
+    <div id="import-sure" hidden>
+      <p id="import-warn"></p>
+      <p class="muted">This cannot be undone from here. The app keeps one backup a day in its <code>data/backups</code> folder.</p>
+      <div class="btns">
+        <button class="btn plain" type="button" data-act="import-back">Go back</button>
+        <button class="btn solid" type="button" data-act="import-replace-yes">Yes, replace it</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- disconnect a bank or brokerage -->
+  <dialog class="dialog" id="disconnect-dialog" aria-labelledby="disconnect-title">
+    <h2 id="disconnect-title">Disconnect <span id="disconnect-name"></span>?</h2>
+    <p id="disconnect-note"></p>
+    <div class="btns">
+      <button class="btn plain" type="button" data-act="disconnect-no">Keep it</button>
+      <button class="btn solid" type="button" data-act="disconnect-yes">Disconnect</button>
+    </div>
+  </dialog>
+
+  <!-- add or edit a subscription or bill: ui/wada/finance.js -->
+  <dialog class="dialog" id="sub-dialog" aria-labelledby="sub-title">
+    <form id="sub-form" novalidate>
+      <h2 id="sub-title">Add a subscription</h2>
+      <label class="field"><span>Name</span>
+        <input id="s-name" name="name" maxlength="80" autocomplete="off" aria-describedby="se-name">
+        <span class="err" id="se-name" hidden></span></label>
+      <div class="two">
+        <label class="field"><span>Amount ($)</span>
+          <input id="s-amount" name="amount" inputmode="decimal" autocomplete="off" aria-describedby="se-amount">
+          <span class="err" id="se-amount" hidden></span></label>
+        <label class="field"><span>How often</span>
+          <span class="select"><select id="s-cadence" name="cadence"><option value="weekly">Weekly</option><option value="monthly">Monthly</option><option value="quarterly">Every 3 months</option><option value="yearly">Yearly</option></select></span></label>
+      </div>
+      <div class="two">
+        <label class="field"><span>A charge date</span>
+          <input type="date" id="s-next" name="next" aria-describedby="se-next">
+          <span class="err" id="se-next" hidden></span></label>
+        <label class="field"><span>Counts as</span>
+          <span class="select"><select id="s-kind" name="kind"><option value="subscription">Subscription</option><option value="bill">Bill, kept apart</option></select></span></label>
+      </div>
+      <p class="hint">Any date it was or will be charged: the next one is worked out from it.</p>
+      <label class="field"><span>Note (optional)</span>
+        <input id="s-note" name="note" maxlength="200" autocomplete="off"></label>
+      <p class="err block" id="se-form" role="alert" hidden></p>
+      <div class="btns">
+        <button class="btn plain" type="button" data-act="sub-cancel">Cancel</button>
+        <button class="btn solid" type="submit" id="s-save">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+
+  <div class="toast" id="toast" role="status" hidden></div>
+  <input type="file" id="file" accept="application/json,.json" hidden>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
