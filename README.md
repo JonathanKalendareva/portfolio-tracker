@@ -6,8 +6,8 @@ and bills, and tracks physical precious metals (gold, silver, platinum, palladiu
 price. Everything is stored in a folder on your machine; nothing is sent to anyone but Plaid and
 two free price sources.
 
-Views: **Net worth** (with a history line, rebuilt back to two years from your records),
-**Spending** by category, **Investments** (retirement and the rest), **Debts**, **Subscriptions**,
+Views: **Net worth** (with a history line, rebuilt back to two years from your records, and your
+savings rates), **Spending** by category, **Investments** (retirement and the rest), **Debts**, **Subscriptions**,
 **Gold** and **Purchases** (your metals), and **Accounts** (connections and exports).
 
 No install step and no dependencies: one Node.js server and plain web pages.
@@ -32,6 +32,10 @@ No install step and no dependencies: one Node.js server and plain web pages.
 > who runs it signs up with Plaid, uses their own keys, and is Plaid's customer under Plaid's terms.
 > The app talks only to the Plaid account whose keys you give it.
 
+> **Let Claude install it.** If you use Claude Code, tell it: *"Install
+> https://github.com/JonathanKalendareva/portfolio-tracker for me. Clone it, then follow
+> INSTALL-WITH-CLAUDE.md step by step."* [The directions](INSTALL-WITH-CLAUDE.md) say what it does and what only you can do.
+
 ---
 
 ## Requirements
@@ -45,7 +49,7 @@ No install step and no dependencies: one Node.js server and plain web pages.
 ## 1. Get the code
 
 ```bash
-git clone <this repository's URL> portfolio-tracker
+git clone https://github.com/JonathanKalendareva/portfolio-tracker.git
 cd portfolio-tracker
 ```
 
@@ -87,19 +91,21 @@ of the app with test data before you connect anything real.
 
 When you are happy with Sandbox:
 
-1. In the Plaid Dashboard, **request Production access**. Plaid asks for a company profile and a
-   short security questionnaire; as an individual you describe yourself and your personal use.
-   Your plan decides how many real connections you get: check **Dashboard → Plans**.
-2. Make sure **Transactions**, **Investments** and **Liabilities** are enabled for your account.
-   Some large banks need extra steps in the Dashboard before they appear in the bank list (Plaid
-   shows these under the institution's status).
+1. **Request the Trial plan** at <https://dashboard.plaid.com/trial-plan> (or run `plaid trial`). It is
+   free, meant for hobby projects, offered to new accounts in the US and Canada, and usually approved within
+   a minute. It gives **10 real connections** and includes Transactions, Investments and Liabilities.
+   (Paid plans have no such limit, are billed by use, and ask for a company profile and a security
+   questionnaire.)
+2. **Choose a use case for Link** at <https://dashboard.plaid.com/link/data-transparency-v5> ("Track
+   and manage your finances" fits) and press Publish. Without one, connecting a real bank can fail.
 3. **Write the production keys** (this replaces `.env`, keeping the old one as `.env.bak`):
 
    ```bash
    plaid keys write --env production --force --gitignore
    ```
 
-4. Restart the app and connect your institutions from **Accounts**.
+4. Restart the app and connect your institutions from **Accounts**. Allow pop-ups for 127.0.0.1: some
+   banks open their own sign-in in one.
 
 **Choose connections with care.** One sign-in at one bank is one *connection*, however many
 accounts it holds. Disconnecting one does **not** give the slot back, and signing in to the same
@@ -128,7 +134,8 @@ Everything is in `data/` (git ignores it):
 | `data/plaid-sandbox/`, `data/plaid-production/` | What Plaid sent: accounts, transactions, holdings, debts, the net-worth history |
 | `data/stack.json` | Your metals; `data/backups/` keeps a copy from before each day's first change |
 | `data/subscriptions.json` | Your subscriptions and bills |
-| `data/settings.json` | Palette, theme and motion choices |
+| `data/income.json` | Your pre-tax income, 401(k) percent and where your pay goes, if you type them in |
+| `data/settings.json` | Palette, theme and motion choices, and the order of your accounts |
 | `data/spot-cache.json`, `data/spot-history.json` | Prices already looked up |
 
 **Accounts → Export** downloads transactions, holdings, accounts, debts or net-worth history as CSV
@@ -171,6 +178,15 @@ You are the Plaid developer for your own copy, so Plaid's
 - **Spending** leaves out transfers between your own accounts, card payments, money borrowed and
   income (shown apart). Where a card issuer sends cardholder names, a **Whose** filter splits
   spending by cardholder.
+  Groceries and Fitness are pulled out of Plaid's wider categories, and a charge of something on your
+  Subscriptions page is labelled Subscription or Bill.
+- **Savings rates** (Net worth) come from where your pay goes, not from what you spend. You type in your
+  pre-tax income (hidden until you press Show) and 401(k) percent, and under Edit say what percent of
+  your take-home pay goes to each account and whether it is saved or pays your cards. The app finds your
+  paychecks by itself. After a raise, type in the new income: the dollars are estimated from your last
+  paychecks until the new ones come.
+- **Your own order:** on Accounts, press and hold a bank or an account until it lifts, then drag it (by
+  keyboard: Tab to it, then Alt and an arrow). Investments follows the same order.
 - **Cash funds:** SGOV (0-3 month Treasury bills) is counted as cash, not as an investment. To treat
   another fund the same way, add its ticker to `CASH_TICKERS` in `shared/finance.js`.
 - **Metals:** melt = fine ounces × spot now; gain = fine ounces × (spot now − spot on the day you
@@ -209,7 +225,8 @@ palette's contrast.
 | `server.mjs` | The server: static files, the metals API, spot prices |
 | `plaid.mjs` | Everything that talks to Plaid, and the `/api/plaid/*` and `/api/finance*` routes |
 | `subscriptions.mjs` | The subscriptions API |
-| `shared/` | The maths, shared by server and pages (`core.js` metals, `finance.js` money, `subscriptions.js`) |
+| `income.mjs` | The pre-tax income and pay split API |
+| `shared/` | The maths, shared by server and pages (`core.js` metals, `finance.js` money, `paychecks.js` and `income.js` savings rates, `subscriptions.js`) |
 | `ui/wada/` | The app's pages: they only draw |
 | `ui/connect/` | The page that opens Plaid's window |
 | `tools/` | The Dock app builder, the palette checker, a command-line backup importer |
