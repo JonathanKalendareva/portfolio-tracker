@@ -62,14 +62,13 @@ export function accountValue(account) {
 }
 
 // netWorth(accounts, goldMelt, parked) -> { cash, investments, gold, other, assets, credit, loans, debts, net,
-//   parked, kinds: [{ key, name, debt, value, count }], institutions: [{ itemId, name, assets, debts, net, count }],
+//   parked, kinds: [{ key, name, debt, value, count }],
 //   foreign: [accounts in another currency], unknown: [accounts with no balance] }
 // goldMelt is the gold stack's melt value (core.js compute().totals.melt), or null. parked is
 // parkedCash(): what investment accounts hold in cash funds, counted as cash (out.parked is its sum).
 export function netWorth(accounts = [], goldMelt = null, parked = null) {
   const out = { cash: 0, investments: 0, gold: n(goldMelt) ?? 0, other: 0, credit: 0, loans: 0, parked: 0, foreign: [], unknown: [] };
   const counts = { cash: 0, investments: 0, gold: goldMelt != null && goldMelt > 0 ? 1 : 0, other: 0, credit: 0, loans: 0 };
-  const inst = new Map();
   for (const a of accounts) {
     if (!isUsd(a)) { out.foreign.push(a); continue; }
     const v = accountValue(a);
@@ -80,16 +79,11 @@ export function netWorth(accounts = [], goldMelt = null, parked = null) {
     out.cash += p;
     out.parked += p;
     counts[kind] += 1;
-    const i = inst.get(a.itemId) || { itemId: a.itemId, name: a.institutionName || 'Unknown institution', assets: 0, debts: 0, count: 0 };
-    if (KINDS[kind].debt) i.debts += v; else i.assets += v;
-    i.count += 1;
-    inst.set(a.itemId, i);
   }
   out.assets = out.cash + out.investments + out.gold + out.other;
   out.debts = out.credit + out.loans;
   out.net = out.assets - out.debts;
   out.kinds = Object.values(KINDS).map((k) => ({ ...k, value: out[k.key], count: counts[k.key] })).filter((k) => k.count || k.value);
-  out.institutions = [...inst.values()].map((i) => ({ ...i, net: i.assets - i.debts })).sort((a, b) => Math.abs(b.net) - Math.abs(a.net));
   return out;
 }
 
@@ -291,11 +285,20 @@ const PAY_WORDS = /payroll|direct dep|dir dep|salary|paycheck|pay check/i;
 
 export const primaryOf = (t) => t?.personal_finance_category?.primary || 'OTHER';
 export const detailedOf = (t) => t?.personal_finance_category?.detailed || '';
+// The categories shown are Plaid's, except for the ones pulled out into their own: groceries out of Food and drink, gyms out of Personal care. What counts as
+// spending still goes by Plaid's own (primaryOf). Add a line here to pull out another.
+const OWN_CATEGORY = { FOOD_AND_DRINK_GROCERIES: 'GROCERIES', PERSONAL_CARE_GYMS_AND_FITNESS_CENTERS: 'FITNESS' };
+export const categoryOf = (t) => OWN_CATEGORY[detailedOf(t)] || primaryOf(t);
 export const isIncome = (t) => primaryOf(t) === INCOME
   || (detailedOf(t) === 'TRANSFER_IN_DEPOSIT' && PAY_WORDS.test(`${t?.name || ''} ${t?.original_description || ''} ${t?.merchant_name || ''}`));
+// Income that is a paycheck: Plaid's salary category (INCOME_WAGES in its older list), or income whose
+// description reads like pay. Interest, dividends, tax refunds, side work and the rest are not.
+const PAYCHECK = new Set(['INCOME_SALARY', 'INCOME_WAGES']);
+export const isPaycheck = (t) => isIncome(t) && (PAYCHECK.has(detailedOf(t)) || PAY_WORDS.test(`${t?.name || ''} ${t?.original_description || ''} ${t?.merchant_name || ''}`));
 // kind (from kindOf) is the account's (see the card rule inside).
 export const isTransfer = (t, kind = null) => {
   if (isIncome(t)) return false;
+  if (t?.ownMove) return true;
   // On a card's own account a loan-payment row is the card being paid, whatever its sign (some
   // issuers send "AUTOMATIC PAYMENT - THANK YOU" as a positive OTHER_PAYMENT); only a named loan's
   // instalment charged TO the card (pay-later, personal, car, student, mortgage) is spending.
@@ -308,6 +311,36 @@ export const isTransfer = (t, kind = null) => {
 // is kept apart from spending (spending().otherIn).
 export const isOtherIn = (t, kind = null) => n(t?.amount) < 0 && primaryOf(t) === 'OTHER' && !isTransfer(t, kind) && !isIncome(t);
 
+// Money sent to yourself that Plaid files as if it went to somebody else (a wire, Zelle, a card paid
+// under another loan category): the row out is marked ownMove when the same amount comes in, as a
+// transfer or a card payment, on another bank or card account here within 3 days, or when it names
+// an institution here that holds investments and is not the one paying. Only rows out that could be
+// such a move are looked at, never a purchase or a named loan. Answers copies.
+const OWN_DAYS = 3;
+const couldBeOwn = (t, kind) => n(t.amount) > 0 && kind === 'cash' && !isTransfer(t, kind)
+  && (primaryOf(t) === 'TRANSFER_OUT' && !detailedOf(t).includes('WITHDRAWAL') || primaryOf(t) === 'OTHER' || detailedOf(t) === 'LOAN_PAYMENTS_OTHER_PAYMENT');
+const PLAIN_BANK = new Set(['america', 'american', 'national', 'first', 'united', 'credit', 'union', 'financial', 'federal', 'savings', 'capital', 'trust', 'online', 'personal', 'investments', 'investment', 'retirement', 'services', 'invest', 'direct', 'group', 'company']);
+export function markOwnMoves(transactions = [], accounts = []) {
+  const acct = new Map(accounts.map((a) => [a.account_id, a])), kind = (t) => { const a = acct.get(t.account_id); return a ? kindOf(a) : null; };
+  const holders = new Map(); // a word of the institution's name -> its itemId
+  for (const a of accounts) if (kindOf(a) === 'investments') for (const w of String(a.institutionName || '').toLowerCase().split(/[^a-z]+/)) if (w.length >= 5 && !PLAIN_BANK.has(w)) holders.set(w, a.itemId);
+  const ins = new Map(), cents = (t) => Math.round(Math.abs(t.amount) * 100);
+  for (const t of transactions) if (n(t.amount) < 0 && ['cash', 'credit'].includes(kind(t)) && isTransfer(t, kind(t))) { const c = cents(t); if (!ins.has(c)) ins.set(c, []); ins.get(c).push(t); }
+  // a row in that already answers a row out Plaid does file as a transfer is taken
+  const taken = new Set(), match = (t) => (ins.get(cents(t)) || []).filter((o) => !taken.has(o) && o.account_id !== t.account_id && (o.iso_currency_code || 'USD') === (t.iso_currency_code || 'USD') && daysApart(o.date, t.date) <= OWN_DAYS)
+    .sort((a, b) => daysApart(a.date, t.date) - daysApart(b.date, t.date))[0];
+  const out = new Set();
+  for (const t of transactions) if (n(t.amount) > 0 && kind(t) === 'cash' && isTransfer(t, 'cash')) { const o = match(t); if (o) { taken.add(o); out.add(o); } }
+  for (const t of transactions) {
+    if (!couldBeOwn(t, kind(t))) continue;
+    const o = match(t);
+    if (o) { taken.add(o); out.add(o); out.add(t); continue; }
+    const words = `${t.merchant_name || ''} ${t.name || ''} ${t.original_description || ''}`.toLowerCase().split(/[^a-z]+/);
+    if (words.some((w) => holders.has(w) && holders.get(w) !== acct.get(t.account_id).itemId)) out.add(t);
+  }
+  return out.size ? transactions.map((t) => (out.has(t) ? { ...t, ownMove: true } : t)) : transactions;
+}
+
 // Words Plaid writes in capitals that stay so: BANK_FEES_ATM_FEES -> ATM fees, not Atm fees.
 const ACRONYMS = new Set(['atm', 'tv', 'bnpl', 'ach', 'ira', 'hsa', 'cd', 'irs', 'dmv']);
 // FOOD_AND_DRINK -> Food and drink; LOAN_PAYMENTS_CAR_PAYMENT under LOAN_PAYMENTS -> Car payment
@@ -317,6 +350,15 @@ export function categoryName(code, primary = '') {
   if (primary && s.startsWith(primary + '_')) s = s.slice(primary.length + 1);
   s = s.toLowerCase().replace(/_/g, ' ').split(' ').map((w) => (ACRONYMS.has(w) ? w.toUpperCase() : w)).join(' ');
   return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+// A row's category in full: "Food and drink: fast food", "Bank fees: ATM fees" (an acronym stays as
+// it is), or the category alone when there is no more to say ("Groceries").
+export function categoryLine(t) {
+  const code = categoryOf(t), name = categoryName(code);
+  const det = code === primaryOf(t) && detailedOf(t) ? categoryName(detailedOf(t), code) : '';
+  if (!det || det.toLowerCase() === name.toLowerCase()) return name;
+  return `${name}: ${/^[A-Z]{2,}\b/.test(det) ? det : det.charAt(0).toLowerCase() + det.slice(1)}`;
 }
 
 // An account's kind as people write it: Plaid's subtype (ira, roth, 401k, hsa, cd, sep ira) -> IRA,
@@ -352,7 +394,7 @@ export function subtypeName(subtype) {
 export const payee = (t) => t?.merchant_name || t?.name || t?.original_description || 'Unknown';
 
 // An account as it is shown: its name and the last digits of its number, unless the bank already
-// put them in the name (Robinhood's card is named "Robinhood Credit Card **1234").
+// put them in the name (some send a name like "Example Credit Card **1234").
 export const hasMaskInName = (a) => !!(a?.mask && String(a?.name || '').includes(a.mask));
 export const accountLabel = (a) => { const name = a?.name || 'Account'; return a?.mask && !hasMaskInName(a) ? `${name} ••${a.mask}` : name; };
 
@@ -409,7 +451,7 @@ export function spending(transactions = [], accounts = [], month = null) {
     spent += amt;
     if (amt < 0) refunds -= amt;
     count += 1;
-    const code = primaryOf(t);
+    const code = categoryOf(t);
     const c = cats.get(code) || { code, name: categoryName(code), amount: 0, count: 0 };
     c.amount += amt;
     c.count += 1;
@@ -648,7 +690,7 @@ export function exportTable(what, data) {
       columns: [
         ['date', (t) => t.date], ['authorized_date', (t) => t.authorized_date], ['institution', (t) => acct.get(t.account_id)?.institutionName],
         ['account', (t) => acct.get(t.account_id)?.name], ['account_mask', (t) => acct.get(t.account_id)?.mask], ['cardholder', cardholderOf], ['payee', payee], ['description', (t) => t.original_description || t.name],
-        ['amount_in_plus_out_minus', (t) => signedAmount(t)], ['currency', currencyOf], ['category', primaryOf], ['category_detail', detailedOf],
+        ['amount_in_plus_out_minus', (t) => signedAmount(t)], ['currency', currencyOf], ['category', categoryOf], ['category_detail', detailedOf],
         ['pending', (t) => (t.pending ? 'yes' : 'no')], ['transaction_id', (t) => t.transaction_id],
       ],
     };
@@ -705,11 +747,28 @@ async function call(method, url, body) {
 
 const listeners = new Set();
 
+// A list in a saved order of ids. What the order does not name (a bank added since) keeps its place
+// among the others like it, after everything named.
+export function byOrder(list, ids, idOf) {
+  const at = new Map(ids.map((id, i) => [id, i]));
+  const rank = (x) => at.get(idOf(x)) ?? ids.length;
+  return [...list].sort((a, b) => rank(a) - rank(b));
+}
+// What GET /api/finance answers, with the institutions and, inside each, its accounts as you
+// arranged them (dragged on Accounts).
+export function arranged(data, order) {
+  if (!data?.items) return data;
+  const items = byOrder(data.items, order.items, (it) => it.itemId);
+  const accounts = byOrder(byOrder(data.accounts || [], order.accounts, (a) => a.account_id), items.map((it) => it.itemId), (a) => a.itemId);
+  return { ...data, items, accounts, transactions: markOwnMoves(data.transactions, accounts) };
+}
+
 export const finance = {
   data: null, // GET /api/finance
   loaded: false,
   busy: false, // a refresh is running
   error: null,
+  order: { items: [], accounts: [] }, // your own order, kept in the server's settings
 
   subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
   _emit() { for (const fn of listeners) { try { fn(this); } catch (err) { console.error(err); } } },
@@ -717,7 +776,9 @@ export const finance = {
   // What the server has, then (when it is due) a refresh from Plaid in the background.
   async load() {
     try {
-      this.data = await call('GET', '/api/finance');
+      const [data, settings] = await Promise.all([call('GET', '/api/finance'), call('GET', '/api/settings').catch(() => null)]);
+      if (settings?.order) this.order = settings.order;
+      this.data = arranged(data, this.order);
       this.error = null;
     } catch (err) {
       this.error = err.status === 404 ? null : `Could not read the accounts: ${err.message}`;
@@ -734,7 +795,7 @@ export const finance = {
     this.busy = true;
     this._emit();
     try {
-      this.data = await call('POST', '/api/finance/refresh', { force });
+      this.data = arranged(await call('POST', '/api/finance/refresh', { force }), this.order);
       this.error = null;
     } catch (err) {
       this.error = `Could not update from Plaid: ${err.message}`;
@@ -746,9 +807,27 @@ export const finance = {
   },
 
   async disconnect(itemId) {
-    this.data = await call('DELETE', `/api/plaid/items/${encodeURIComponent(itemId)}`);
+    this.data = arranged(await call('DELETE', `/api/plaid/items/${encodeURIComponent(itemId)}`), this.order);
     this._emit();
     return this.data;
+  },
+
+  // Puts an institution, or an account among those of its own institution, at place `to` (from 0).
+  // Drawn at once, then saved; saves run one after another, so quick moves end on the last one.
+  async place(what, id, to) {
+    const { items, accounts } = this.data;
+    const mine = accounts.find((a) => a.account_id === id)?.itemId;
+    const near = what === 'item' ? items.map((it) => it.itemId) : accounts.filter((a) => a.itemId === mine).map((a) => a.account_id);
+    const from = near.indexOf(id);
+    if (from === -1 || to === from || to < 0 || to >= near.length) return;
+    near.splice(to, 0, ...near.splice(from, 1));
+    this.order = what === 'item' ? { ...this.order, items: near }
+      : { ...this.order, accounts: accounts.map((a) => (a.itemId === mine ? near.shift() : a.account_id)) };
+    this.data = arranged(this.data, this.order);
+    this._emit();
+    const save = () => call('PUT', '/api/settings', { order: this.order });
+    this._saving = (this._saving || Promise.resolve()).then(save, save);
+    await this._saving;
   },
 
   // Past prices of a metal for the rebuilt days: { metal: { 'YYYY-MM-DD': price } }. Asked for once

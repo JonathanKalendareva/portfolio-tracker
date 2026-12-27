@@ -60,6 +60,61 @@ export function subscriptionRows(list = [], today, soonDays = 30) {
   return { subs, bills, monthlySubs: sum(subs), monthlyBills: sum(bills), next: subs[0] || null, soon };
 }
 
+// ---- which transactions are charges of an entry on the list (Spending's label)
+
+const wordsOf = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f'’]/g, '').split(/[^a-z0-9]+/).filter(Boolean);
+const NOISE = new Set(['the', 'and', 'inc', 'llc', 'ltd', 'co', 'corp', 'com', 'www', 'subscription', 'membership', 'monthly', 'yearly', 'annual', 'plan', 'bill']);
+const nameWords = (s) => { const all = wordsOf(s), kept = all.filter((w) => !NOISE.has(w)); return kept.length ? kept : all; };
+const within = (amount, x, part) => Math.abs(amount - x.amount) <= x.amount * part + 0.005;
+
+// Is `day` within `slack` days of one of the entry's charges, before the anchor date or after it?
+function nearCharge(x, day, slack) {
+  if (!x.next || !CADENCES[x.cadence]) return false;
+  const gap = (a, b) => Math.round((parse(a) - parse(b)) / 86400_000);
+  const k = Math.round(gap(day, x.next) / (x.cadence === 'weekly' ? 7 : MONTHS[x.cadence] * 30.44));
+  return [k - 1, k, k + 1].some((i) => Math.abs(gap(day, step(x.next, x.cadence, i))) <= slack);
+}
+
+// subscriptionCharges(list, transactions) -> Map of transaction_id -> the entry it is a charge of.
+// Give it the rows that count as spending; money coming in is never a charge. The entries are typed
+// by hand, so the names rarely agree letter for letter. A row is a charge when
+//   - its description has every word of the entry's name, and the amount is near (within 25%: tax,
+//     a price rise); or
+//   - the names share some words only ("Main Street gym", "Amazon Prime" at Amazon), and the amount is the
+//     same to 1%, or near (12%) on about the day it is due.
+// An entry whose name is found nowhere ("Gym") goes by its amount to the cent on about the day it is
+// due, but only for a payee that did so at least twice. The nearest amount wins between entries.
+export function subscriptionCharges(list = [], transactions = []) {
+  const entries = list.filter((x) => x.amount > 0).map((x) => { const words = nameWords(x.name); return { x, words, joined: words.join('') }; });
+  const out = new Map(), named = new Set();
+  if (!entries.length) return out;
+  const rows = transactions.filter((t) => t.amount > 0 && t.date);
+  for (const t of rows) {
+    const text = [t.merchant_name, t.name, t.original_description].filter(Boolean).join(' ');
+    const has = new Set(wordsOf(text)), run = wordsOf(text).join('');
+    let best = null;
+    for (const { x, words, joined } of entries) {
+      const all = words.length > 0 && (words.every((w) => has.has(w)) || (words.length > 1 && run.includes(joined)));
+      const some = all || words.some((w) => w.length >= 4 && has.has(w));
+      const hit = (all && within(t.amount, x, 0.25)) || (some && (within(t.amount, x, 0.01) || (within(t.amount, x, 0.12) && nearCharge(x, t.date, 4))));
+      const off = Math.abs(t.amount - x.amount);
+      if (hit && (!best || off < best.off)) best = { x, off };
+    }
+    if (best) { out.set(t.transaction_id, best.x); named.add(best.x.id); }
+  }
+  for (const { x } of entries) {
+    if (named.has(x.id)) continue;
+    const byPayee = new Map();
+    for (const t of rows) {
+      if (out.has(t.transaction_id) || Math.abs(t.amount - x.amount) > 0.005 || !nearCharge(x, t.date, 3)) continue;
+      const who = wordsOf(t.merchant_name || t.name || t.original_description).join(' ');
+      byPayee.set(who, [...(byPayee.get(who) || []), t]);
+    }
+    for (const l of byPayee.values()) if (new Set(l.map((t) => t.date)).size >= 2) for (const t of l) out.set(t.transaction_id, x);
+  }
+  return out;
+}
+
 // The export's columns, for toCsv() in shared/finance.js.
 export function subscriptionColumns() {
   const r2 = (x) => (x == null ? null : Math.round(x * 100) / 100);

@@ -1,15 +1,17 @@
 // The money views: Net worth, Spending, Investments, Debts (#/liabilities), Subscriptions and Accounts. They draw what
 // shared/finance.js holds and work out; app.js calls them from its render() and passes the little
 // helpers they share with the gold views.
-import { subscriptions, subscriptionRows, chargesBetween, CADENCES } from '/shared/subscriptions.js';
-import { finance, netWorth, parkedCash, CASH_TICKERS, spending, monthsOf, holdingRows, holdingsByAccount, liabilityRows, KINDS, kindOf, categoryName, subtypeName, payee, signedAmount, primaryOf, detailedOf, isTransfer, isIncome, isOtherIn, isRetirement, rebuildHistory, metalPrices, movesNear, accountLabel, hasMaskInName, cardholderOf, cardholders, holderLabel, splitAccounts, holderOf } from '/shared/finance.js';
+import { subscriptions, subscriptionRows, subscriptionCharges, chargesBetween, CADENCES, KINDS as SUB_KINDS } from '/shared/subscriptions.js';
+import { income, preTaxRate, BASES } from '/shared/income.js';
+import { paychecksOf, payLevel, guessSplit, savingsRates, takesPay, addsUp, payChange } from '/shared/paychecks.js';
+import { finance, byOrder, netWorth, parkedCash, CASH_TICKERS, spending, monthsOf, holdingRows, holdingsByAccount, liabilityRows, KINDS, kindOf, categoryName, categoryOf, categoryLine, subtypeName, payee, signedAmount, isTransfer, isIncome, isOtherIn, isRetirement, rebuildHistory, metalPrices, movesNear, accountLabel, hasMaskInName, cardholders, holderLabel, splitAccounts, holderOf } from '/shared/finance.js';
 import { fmt, today, METAL_KEYS } from '/shared/core.js';
 
 const CONNECT = '/ui/connect/';
 const SHOW_STEP = 100; // transactions listed at a time
 
 export function financeViews({ $, esc, pl, plural, store, toast }) {
-  const fui = { month: null, category: null, query: '', shown: SHOW_STEP, asking: null, editingSub: null, range: '1Y', nwDay: null, who: null, disconnecting: new Set(), notice: '' };
+  const fui = { month: null, category: null, query: '', shown: SHOW_STEP, asking: null, editingSub: null, range: '1Y', nwDay: null, who: null, disconnecting: new Set(), notice: '', drag: null, showIncome: false };
   const d = () => finance.data;
   // a bank logo the browser cannot draw becomes the letter tile (no inline handlers: the page's CSP)
   document.addEventListener('error', (e) => {
@@ -19,7 +21,6 @@ export function financeViews({ $, esc, pl, plural, store, toast }) {
     tile.className = 'inst-dot'; tile.setAttribute('aria-hidden', 'true'); tile.textContent = img.dataset.letter || '';
     img.replaceWith(tile);
   }, true);
-  const kindSlot = { cash: 'm1', investments: 'm2', gold: 'm3', other: 'm4' }; // colour follows the kind, never its rank
   const goldMelt = () => (store.items.length && store.summary.hasSpot ? store.summary.totals.melt : null);
   const monthName = (ym, long = true) => { const [y, m] = ym.split('-').map(Number); return new Date(y, m - 1, 1).toLocaleDateString('en-US', long ? { month: 'long', year: 'numeric' } : { month: 'short' }); };
   const mask = (a) => (a?.mask && !String(a?.name || '').includes(a.mask) ? `••${esc(a.mask)}` : '');
@@ -256,16 +257,7 @@ export function financeViews({ $, esc, pl, plural, store, toast }) {
       return `<div class="stat"><p class="label">${esc(label)}</p><p class="v">${now == null ? fmt.DASH : fmt.usd(now)}</p>${base ? `<p class="n">${moved}</p>` : ''}${spark(vals, slot, pts.findIndex((p) => !p.rebuilt))}<p class="n2">${esc(note)}</p></div>`;
     }).join('');
 
-    const assetKinds = w.kinds.filter((k) => !k.debt && k.value > 0);
-    const debtKinds = w.kinds.filter((k) => k.debt && k.count);
-    const route = { cash: '#/accounts', investments: '#/investments', gold: '#/dashboard', other: '#/accounts', credit: '#/liabilities', loans: '#/liabilities' };
-    const share = (v) => (w.assets > 0 ? fmt.pct(v / w.assets, { signed: false, digits: 0 }) : fmt.DASH);
     const kindName = (k) => (k.key === 'gold' ? metalWord() : k.name);
-    const kindRow = (k) => `<a class="r" href="${route[k.key]}" data-focus="nw:${k.key}"><span>${k.debt ? '' : `<i class="sw ${kindSlot[k.key]}"></i>`}${esc(kindName(k))}</span><span>${k.debt ? '' : share(k.value)}</span><span>${k.key === 'gold' ? '' : plural(k.count, 'account')}</span><span>${fmt.usd(k.value)}</span></a>`;
-    const split = `<div class="seg" role="img" aria-label="${esc(assetKinds.map((k) => `${kindName(k)} ${share(k.value)}`).join(', '))}">${assetKinds.map((k) => `<div class="${kindSlot[k.key]}" style="flex:${k.value}"></div>`).join('')}</div>
-      <div class="rows nw"><div class="r h"><span>What you have</span><span>Share</span><span></span><span>Value</span></div>${assetKinds.map(kindRow).join('')}</div>
-      ${debtKinds.length ? `<div class="rows nw"><div class="r h"><span>What you owe</span><span></span><span></span><span>Balance</span></div>${debtKinds.map(kindRow).join('')}</div>` : ''}`;
-    const inst = w.institutions.map((i) => `<a class="r" href="#/accounts" data-focus="inst:${esc(i.itemId)}"><span class="nm">${esc(i.name)}</span><span>${fmt.usd(i.assets)}</span><span>${i.debts ? fmt.usd(i.debts) : fmt.DASH}</span><span>${fmt.usd(i.net)}</span></a>`).join('');
     const skipped = [...w.foreign.map((a) => `${a.name} (${a.balances?.iso_currency_code || a.balances?.unofficial_currency_code})`), ...w.unknown.map((a) => `${a.name} (no balance)`)];
 
     el.innerHTML = `
@@ -280,11 +272,9 @@ export function financeViews({ $, esc, pl, plural, store, toast }) {
         ${shown.some((p) => p.rebuilt) ? `<p class="sub key"><svg width="22" height="8" aria-hidden="true"><line x1="1" x2="21" y1="4" y2="4"/></svg>Dashed: rebuilt from your records, up to ${esc(fmt.date((days.find((p) => !p.rebuilt) || live).date, { month: 'short', day: 'numeric' }))}. Cash and cards follow your transactions, gold the past prices; investments and loans are estimates.</p>` : ''}
         ${shown.length < 2 ? '<p class="sub">A point is added each day the app is opened.</p>' : `<details class="table-view" data-keep="nw-table"><summary>Show as a table</summary><table><thead><tr><th>Day</th><th>Net worth</th><th>Assets</th><th>Debts</th></tr></thead><tbody>${[...shown].reverse().map((p) => `<tr><td>${fmt.date(p.date)}${p.rebuilt ? ' <small class="muted">rebuilt</small>' : ''}</td><td>${fmt.usd(p.net)}</td><td>${fmt.usd(p.assets)}</td><td>${fmt.usd(p.debts)}</td></tr>`).join('')}</tbody></table></details>`}</div></section>
       <section class="card stats spark">${tiles}</section>
-      <div class="grid">
-        <section class="card"><div class="hd"><h2>Assets and debts</h2><span>Share of what you have</span></div><div class="bd">${split}</div></section>
-        ${inst ? `<section class="card"><div class="hd"><h2>By institution</h2><a href="#/accounts">Accounts</a></div><div class="bd"><div class="rows inst" style="margin-top:0"><div class="r h"><span>Institution</span><span>Assets</span><span>Debts</span><span>Net</span></div>${inst}</div>
-          ${skipped.length ? `<p class="sub">Left out of the sums: ${esc(skipped.join(', '))}.</p>` : ''}</div></section>` : ''}
-      </div><div style="height:40px"></div>`;
+      ${skipped.length ? `<p class="sub">Left out of the sums: ${esc(skipped.join(', '))}.</p>` : ''}
+      ${data?.configured && data.items.length ? savingsTiles(data) : ''}
+      <div style="height:40px"></div>`;
     freshness();
 
     const box = $('nw-chart');
@@ -301,7 +291,7 @@ export function financeViews({ $, esc, pl, plural, store, toast }) {
       const said = changes.map(([k, dv]) => `${esc(kindName(k))} ${k.debt ? `<span class="muted">${usd0(Math.abs(dv))} ${dv > 0 ? 'more owed' : 'paid down'}</span>` : pl(dv, usdSigned0(dv))}`).join(' · ');
       const list = movesNear(data.transactions, accounts, p.date);
       const rows = list.map(({ t, account: a }) => `<tr><td>${fmt.date(t.date, { month: 'short', day: 'numeric' })}</td>
-        <td class="nm"><b>${esc(payee(t))}</b><small>${esc([[categoryName(primaryOf(t)), detailedOf(t) && detailedOf(t) !== primaryOf(t) ? categoryName(detailedOf(t), primaryOf(t)) : ''].filter(Boolean).join(': '), a ? accountLabel(a) : ''].filter(Boolean).join(' · '))}</small></td>
+        <td class="nm"><b>${esc(payee(t))}</b><small>${esc([categoryLine(t), a ? accountLabel(a) : ''].filter(Boolean).join(' · '))}</small></td>
         <td class="num">${fmt.usdSigned(signedAmount(t))}</td></tr>`).join('');
       dayBox.innerHTML = `<div class="dm-hd"><h3>${esc(fmt.date(p.date))}${p.rebuilt ? ' <small class="muted">rebuilt</small>' : ''}</h3><button type="button" class="btn plain" data-nw-day-close data-focus="nw-day-close">Close</button></div>
         <p class="sub">${prev ? (said ? `From ${esc(fmt.date(prev.date, { month: 'short', day: 'numeric' }))}: ${said}` : `No change from ${esc(fmt.date(prev.date, { month: 'short', day: 'numeric' }))}.`) : 'The first day drawn.'}</p>
@@ -320,6 +310,214 @@ export function financeViews({ $, esc, pl, plural, store, toast }) {
   }
 
   // ---------------------------------------------------------------- spending
+
+  // On Net worth: pre-tax income, the savings rates and a
+  // year of where the pay goes. The income stays hidden, and out of the page, until Show is pressed.
+  function savingsTiles(data) {
+    const x = income.data, r = x && preTaxRate(x), { pays, split, guessed, estimated, change } = paySplit();
+    const p = savingsRates({ split, pays, income: x?.income, preTax: r }), unset = split.some((y) => !y.role);
+    const pct = (v, digits = 1) => fmt.pct(v, { signed: false, digits });
+    const btn = (attr, words, kind = 'plain') => `<button class="btn ${kind} compact" type="button" ${attr} data-focus="${attr}">${words}</button>`;
+    const match = x?.match > 0 ? x.match / 100 : 0;
+    const tile = (name, v, n, more = '') => `<div class="stat"><p class="label">${name}</p><p class="v">${v}</p><p class="n">${n}</p>${more}</div>`;
+    // how the paycheck is split, in shares only: no amounts here
+    const nameOf = (id) => { const a = data.accounts.find((y) => y.account_id === id); return a ? accountLabel(a) : 'an account no longer connected'; };
+    const missing = !split.length ? 'Say where your pay goes, under Edit' : unset ? 'Say which account pays your cards, under Edit' : '';
+    // the paychecks have changed since the income was typed in: offered, never done by itself
+    const by = change && pct(Math.abs(change - 1));
+    return `<section class="card" aria-label="Savings rates" id="savings"><div class="stats four">
+      ${tile('Pre-tax income', !x?.income ? fmt.DASH : fui.showIncome ? fmt.usd(x.income) : '<span aria-label="Hidden">••••••</span>',
+        income.error ? esc(income.error) : x?.income ? 'A year, before tax' : 'Not entered yet',
+        x ? `<div class="btns">${x.income ? btn('data-income-show', fui.showIncome ? 'Hide' : 'Show') : ''}${btn('data-income-edit', x.income || x.contribution != null ? 'Edit' : 'Enter it')}</div>` : '')}
+      ${tile('401(k) rate', pct(r), r == null ? 'Needs your 401(k) percent' : match ? `Your own part. With match: ${pct(r + match)}<br>A common goal for retirement is 15%, match included` : 'Your own part of pre-tax income, without any match')}
+      ${tile('Take-home savings rate', pct(p.rate), missing || 'The part of your take-home pay that goes to accounts you save in')}
+      ${tile('Total savings rate', pct(p.total), p.total != null ? `401(k) and saved pay in a year, over pre-tax income${match ? `<br>With match: ${pct(p.total + match)}` : ''}` : !x?.income ? 'Needs your pre-tax income' : r == null ? 'Needs your 401(k) percent' : missing || (!pays.length ? 'No paycheck found yet' : 'Needs two paychecks, to tell how often you are paid'))}
+      </div>
+      ${change ? `<div class="payline ask"><p>Your last two paychecks were about ${by} ${change > 1 ? 'higher' : 'lower'} than before. If your pay changed, ${change > 1 ? 'raise' : 'lower'} your pre-tax income by the same${fui.showIncome ? `, to ${fmt.usd(scaled(x.income, change), { cents: false })}` : ''}?</p><div class="btns">${btn('data-income-scale', `${change > 1 ? 'Raise' : 'Lower'} it ${by}`, 'solid')}${btn('data-income-keep', 'Keep it')}</div></div>` : ''}
+      ${split.length ? payGoes(p, x, r, split, estimated, nameOf) + (guessed ? '<p class="payline">Guessed from your deposits. Check it under Edit, and add any account that is missing.</p>' : '') : ''}
+      ${p.rate != null ? howWorkedOut(p, x, r, split, pays, estimated, nameOf) : ''}
+    </section>`;
+  }
+  const ROLE = { saved: 'saved', spending: 'pays cards' };
+  const PACE = { 52: 'every week', 26: 'every 2 weeks', 24: 'twice a month', 12: 'every month' };
+  const share = (v) => `${v.toLocaleString('en-US', { maximumFractionDigits: 2 })}%`;
+  // The paychecks found, the ones paid now, and where they go: what you said, else a guess from them.
+  function paySplit() {
+    const data = d(), x = income.data, checks = paychecksOf(data.transactions, data.accounts);
+    const { pays, estimated, since } = payLevel(checks, { income: x?.income, was: x?.was, asOf: x?.asOf, perYear: x?.contribution != null && x.basis !== 'year' ? BASES[x.basis] : null, today: today() });
+    const change = x?.income && since ? payChange(checks, since, today()) : null;
+    const guessed = !x?.split;
+    return { pays, estimated, change, guessed, split: guessed ? guessSplit(pays, { transactions: data.transactions, accounts: data.accounts, today: today() }) : x.split };
+  }
+  // A year of the pay: the 401(k) and each account, in percent and dollars
+  function payGoes(p, x, r, split, estimated, nameOf) {
+    const own = (v) => (fui.showIncome ? fmt.usd(v, { cents: false }) : '<span aria-label="Hidden">••••••</span>'); // these give the income away
+    const row = (name, note, part, v, cls = '') => `<tr${cls ? ` class="${cls}"` : ''}><td>${name}${note ? ` <small class="muted">${note}</small>` : ''}</td><td>${part}</td><td>${v}</td></tr>`;
+    const all = split.reduce((a, y) => a + y.percent, 0), contributed = x?.income && r != null ? r * x.income : null;
+    return `<div class="how"><h3>Where a year of your pay goes${estimated ? ' <span class="badge">Estimated</span>' : ''}</h3>
+      ${estimated ? '<p class="sub">Worked out from your new income. Your real paychecks take over once they come in at the new pay.</p>' : ''}
+      <table class="goes"><thead><tr><th>Goes to</th><th>Percent</th><th>A year</th></tr></thead><tbody>
+      ${r == null ? '' : row('401(k)', 'before tax, saved', `${fmt.pct(r, { signed: false, digits: 1 })} <small class="muted">of income</small>`, contributed == null ? fmt.DASH : own(contributed))}
+      ${split.map((y) => row(esc(nameOf(y.accountId)), y.role ? ROLE[y.role] : 'not set yet', `${share(y.percent)} <small class="muted">of take-home</small>`, p.takeHome == null ? fmt.DASH : fmt.usd((p.takeHome * y.percent) / all, { cents: false }))).join('')}
+      ${p.total == null ? '' : row('Saved in all', '', `${fmt.pct(p.total, { signed: false, digits: 1 })} <small class="muted">of income</small>`, own(contributed + p.saved), 'sum')}</tbody></table></div>`;
+  }
+  // Every figure behind the rates: the paycheck by account, then a year of it.
+  function howWorkedOut(p, x, r, split, pays, estimated, nameOf) {
+    const row = (name, v, cls = '') => `<tr${cls ? ` class="${cls}"` : ''}><td>${name}</td><td>${v}</td></tr>`;
+    const table = (title, rows, note = '') => `<h3>${title}</h3>${note ? `<p class="sub">${note}</p>` : ''}<table><tbody>${rows.join('')}</tbody></table>`;
+    const small = (words) => ` <small class="muted">${words}</small>`;
+    const own = (v) => (fui.showIncome ? fmt.usd(v) : '<span aria-label="Hidden">••••••</span>'); // these give the income away
+    const contributed = x?.income && r != null ? r * x.income : null;
+    // one employer: a paycheck in dollars; more, or none found: shares only
+    const of = (v) => (p.paycheck == null ? share(v * 100) : fmt.usd(p.paycheck * v));
+    const names = [...new Set(pays.flatMap((y) => y.parts.map((z) => z.accountId)))].filter((id) => split.some((y) => y.accountId === id)).map((id) => esc(nameOf(id))).join(', ');
+    const all = split.reduce((a, y) => a + y.percent, 0);
+    return `<details class="table-view how" data-keep="savings-how"><summary data-focus="savings-how">How this is worked out</summary>
+      <p class="sub">From where your pay goes. What you spend is not used.</p>
+      ${table(p.paycheck == null ? 'Your take-home pay' : estimated ? 'Estimated paycheck' : `Paycheck of ${esc(fmt.date(pays[0].date))}`, [
+        ...split.map((y) => row(`${esc(nameOf(y.accountId))}${small(`${share(y.percent)}, ${{ saved: 'saved', spending: 'pays cards, not counted as saved' }[y.role]}`)}`, of(y.percent / all))),
+        row('Whole take-home paycheck', of(1), 'sum'), row('Saved from it', of(p.rate), 'sum')],
+      estimated ? 'Your last paychecks, scaled to your new income.' : p.paycheck != null && p.share < 0.999 && names ? `${fmt.usd(p.seen)} was found in ${names}: ${share(p.share * 100)} of the paycheck by your percents. The rest is worked out from that.` : '')}
+      ${p.takeHome == null ? '' : table('In a year', [
+        row(`Take-home pay${small(`paid ${pays.map((y) => `${PACE[y.perYear]}, ${y.perYear} paychecks`).join(' and ')}`)}`, fmt.usd(p.takeHome)),
+        row('Saved from take-home pay', fmt.usd(p.saved)),
+        ...(contributed == null ? [] : [row('Your 401(k)', own(contributed)), row('Saved in all', own(contributed + p.saved), 'sum'), row('Pre-tax income', own(x.income))])],
+      contributed != null && p.takeHome + contributed > x.income ? 'Your paychecks and 401(k) come to more than your pre-tax income: check the figures under Edit.' : '')}
+    </details>`;
+  }
+
+  // The split in the form: rows you add and remove. fui.split holds them while it is open,
+  // percent as typed.
+  const readPercent = (v) => { const t = String(v).trim().replace(/\s*%$/, ''); return /^\d{1,3}(\.\d+)?$|^\.\d+$/.test(t) ? Number(t) : NaN; };
+  function splitTotal() {
+    const sum = Math.round(fui.split.reduce((a, r) => a + (readPercent(r.percent) || 0), 0) * 100) / 100, off = Math.round((100 - sum) * 100) / 100;
+    const ok = addsUp([{ percent: sum }]);
+    $('i-total').textContent = !fui.split.length ? '' : ok ? 'Total 100%' : `Total ${share(sum)}: ${off > 0 ? `${share(off)} left to place` : `${share(-off)} too much`}`;
+    $('i-total').classList.toggle('off', !ok);
+    return { ok, off };
+  }
+  function drawSplit() {
+    const accounts = d().accounts, could = accounts.filter(takesPay);
+    $('i-rows').innerHTML = fui.split.map((r, i) => {
+      const free = could.filter((a) => a.account_id === r.accountId || !fui.split.some((y) => y.accountId === a.account_id));
+      const known = accounts.find((a) => a.account_id === r.accountId), name = known ? accountLabel(known) : `account ${i + 1}`;
+      const from = [...new Set(free.map((a) => a.institutionName))];
+      return `<div class="splitrow" data-row="${i}">
+        <span class="select"><select data-split="accountId" aria-label="Account ${i + 1}">${known ? '' : `<option value="">${r.accountId ? 'No longer connected: choose' : 'Choose an account'}</option>`}${known && !free.includes(known) ? `<option value="${esc(r.accountId)}" selected>${esc(accountLabel(known))}</option>` : ''}${from.map((nm) => `<optgroup label="${esc(nm || 'Accounts')}">${free.filter((a) => a.institutionName === nm).map((a) => `<option value="${esc(a.account_id)}"${a.account_id === r.accountId ? ' selected' : ''}>${esc(accountLabel(a))}</option>`).join('')}</optgroup>`).join('')}</select></span>
+        <button class="btn plain compact" type="button" data-split-remove aria-label="Remove ${esc(name)}">Remove</button>
+        <span class="affix after"><i aria-hidden="true">%</i><input data-split="percent" inputmode="decimal" autocomplete="off" value="${esc(r.percent)}" aria-label="Percent of take-home pay to ${esc(name)}" aria-describedby="i-total"></span>
+        <span class="select"><select data-split="role" aria-label="What ${esc(name)} is for">${r.role ? '' : '<option value="">Choose what it is for</option>'}<option value="saved"${r.role === 'saved' ? ' selected' : ''}>Saved</option><option value="spending"${r.role === 'spending' ? ' selected' : ''}>Pays my cards</option></select></span></div>`;
+    }).join('') || '<p class="sub">No account yet.</p>';
+    $('i-add').disabled = could.every((a) => fui.split.some((r) => r.accountId === a.account_id));
+    splitTotal();
+  }
+  const splitField = (i, key) => $('i-rows').querySelector(`[data-row="${i}"] [data-split="${key}"]`);
+  $('i-rows').addEventListener('input', (e) => {
+    const key = e.target.dataset.split, i = Number(e.target.closest('[data-row]')?.dataset.row);
+    if (!key) return;
+    fui.split[i][key] = e.target.value || (key === 'percent' ? '' : null);
+    e.target.removeAttribute('aria-invalid');
+    if (key === 'percent') splitTotal(); else { drawSplit(); splitField(i, key).focus(); } // the other rows offer what is left
+  });
+  $('i-rows').addEventListener('click', (e) => {
+    if (!e.target.closest('[data-split-remove]')) return;
+    const i = Number(e.target.closest('[data-row]').dataset.row);
+    fui.split.splice(i, 1);
+    drawSplit();
+    ($('i-rows').querySelector(`[data-row="${Math.min(i, fui.split.length - 1)}"] [data-split-remove]`) || $('i-add')).focus();
+  });
+  $('i-add').addEventListener('click', () => {
+    const { off } = splitTotal();
+    fui.split.push({ accountId: null, percent: off > 0 ? String(off) : '', role: 'saved' });
+    drawSplit();
+    splitField(fui.split.length - 1, 'accountId').focus();
+  });
+  const scaled = (amount, ratio) => Math.round((amount * ratio) / 100) * 100;
+  // yes to the changed pay (by its ratio), or no (1): either way paychecks are compared from today on
+  function answerPay(ratio) {
+    const { asOf, ...x } = income.data;
+    const fail = (err) => toast(`Could not save: ${err.message}`);
+    income.save({ ...x, income: ratio === 1 ? x.income : scaled(x.income, ratio), keep: true, was: null })
+      .then(() => { if (ratio !== 1) toast('Pre-tax income updated.', 'Undo', () => income.save(x).catch(fail)); })
+      .catch(fail);
+  }
+
+  function openIncome() {
+    const x = income.data || {};
+    $('i-income').value = x.income ?? '';
+    $('i-contribution').value = x.contribution ?? '';
+    $('i-basis').value = x.basis || 'percent';
+    $('i-match').value = x.match ?? '';
+    $('i-fix').checked = false;
+    $('i-fix-row').hidden = true;
+    fui.split = paySplit().split.map((y) => ({ ...y, percent: String(y.percent) }));
+    drawSplit();
+    nameContribution();
+    $('i-show').checked = false;
+    maskIncome();
+    showIncomeErr('', null);
+    $('income-dialog').showModal();
+    $('i-income').focus();
+  }
+  // the 401(k) box says what it wants: a percent, or dollars a year or a paycheck
+  function nameContribution() {
+    const basis = $('i-basis').value, percent = basis === 'percent';
+    $('i-contribution-name').textContent = percent ? 'Your 401(k) %' : `Your 401(k) per ${basis === 'year' ? 'year' : 'paycheck'}`;
+    $('i-contribution-unit').classList.toggle('after', percent);
+    $('i-contribution-unit').firstElementChild.textContent = percent ? '%' : '$';
+    $('i-hint').textContent = percent ? 'The percent you set with your 401(k), without your employer’s match. It keeps up with raises: no dollar amount is needed.' : 'What you put in yourself, without your employer’s match. Update it when your pay changes.';
+  }
+  function maskIncome() { for (const id of ['i-income', 'i-contribution']) $(id).classList.toggle('masked', !$('i-show').checked); }
+  function showIncomeErr(text, field) {
+    $('ie-form').textContent = text;
+    $('ie-form').hidden = !text;
+    $('ie-split').hidden = true;
+    for (const id of ['i-income', 'i-contribution', 'i-match']) $(id).setAttribute('aria-invalid', id === field ? 'true' : 'false');
+    if (field) $(field).focus();
+  }
+  $('i-show').addEventListener('change', maskIncome);
+  // a comma only between thousands, as in parseAmount(), but any number of decimals (6.125%)
+  const read = (id) => { const s = $(id).value.trim().replace(/^\$\s*|\s*%$/g, ''); return s === '' ? null : /^(\d{1,3}(,\d{3})+|\d+)?(\.\d+)?$/.test(s) ? Number(s.replace(/,/g, '')) : NaN; };
+  $('i-income').addEventListener('input', () => { const old = income.data?.income, now = read('i-income'); $('i-fix-row').hidden = !old || !now || now === old; });
+  // The income the paychecks so far belong to, kept when a new one is typed in (payLevel()): none when
+  // it is a correction, or when the paychecks have already moved that way.
+  function incomeBefore(now) {
+    const { income: old, was } = income.data || {};
+    if (now === old) return was || null;
+    if (!old || !now || $('i-fix').checked) return null;
+    const { estimated, change } = paySplit();
+    if (estimated) return now === was.income ? null : was;
+    return change && (change > 1) === (now > old) ? null : { income: old, on: today() };
+  }
+  $('i-basis').addEventListener('change', () => { nameContribution(); showIncomeErr('', null); });
+  // nothing typed stays in the page once the form is closed
+  $('income-dialog').addEventListener('close', () => { $('i-income').value = ''; $('i-contribution').value = ''; });
+  $('income-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const x = { income: read('i-income'), contribution: read('i-contribution'), basis: $('i-basis').value, match: read('i-match'), split: fui.split.map((y) => ({ ...y, percent: readPercent(y.percent) })) };
+    if (Number.isNaN(x.income)) return showIncomeErr('Enter the income as a number of dollars, like 1,000.', 'i-income');
+    if (Number.isNaN(x.contribution) || (x.basis === 'percent' && x.contribution > 100)) return showIncomeErr(x.basis === 'percent' ? 'Enter your 401(k) as a percent from 0 to 100.' : 'Enter your 401(k) as a number of dollars, like 1,000.', 'i-contribution');
+    if (x.basis !== 'percent' && x.contribution != null && !x.income) return showIncomeErr('A 401(k) amount in dollars needs the income too.', 'i-income');
+    const wrong = (text, i, key) => { showIncomeErr('', null); $('ie-split').textContent = text; $('ie-split').hidden = false; const f = splitField(i, key); f.setAttribute('aria-invalid', 'true'); f.focus(); };
+    for (const [i, y] of x.split.entries()) {
+      if (!d().accounts.some((a) => a.account_id === y.accountId)) return wrong('Choose the account, or remove the row.', i, 'accountId');
+      if (!(y.percent > 0 && y.percent <= 100)) return wrong('Enter a percent above 0, up to 100, or remove the row.', i, 'percent');
+      if (!y.role) return wrong('Say what this account is for.', i, 'role');
+    }
+    if (x.split.length && !addsUp(x.split)) return wrong(`Where your pay goes must add up to 100%. ${$('i-total').textContent}.`, x.split.length - 1, 'percent');
+    if (Number.isNaN(x.match) || x.match > 100) return showIncomeErr('Enter the match as a percent of pay from 0 to 100.', 'i-match');
+    x.was = incomeBefore(x.income);
+    $('i-save').disabled = true;
+    try {
+      await income.save(x);
+      $('income-dialog').close();
+      toast('Saved.');
+    } catch (err) {
+      showIncomeErr(`Could not save: ${err.message}`, null);
+    } finally {
+      $('i-save').disabled = false;
+    }
+  });
 
   function drawSpending(el) {
     if (gate(el, true)) return;
@@ -353,22 +551,23 @@ export function financeViews({ $, esc, pl, plural, store, toast }) {
     // spending counts cash and card accounts only (shared/finance.js spending())
     const kindAt = (t) => { const a = acct.get(t.account_id); return a ? kindOf(a) : null; };
     const counted = (t) => ['cash', 'credit'].includes(kindAt(t));
+    const spends = (t) => counted(t) && !isTransfer(t, kindAt(t)) && !isIncome(t) && !isOtherIn(t, kindAt(t));
+    // the rows that are charges of something on the Subscriptions page, labelled Subscription or Bill
+    const charges = subscriptionCharges(subscriptions.list, data.transactions.filter(spends));
+    const subLabel = (t) => (charges.has(t.transaction_id) ? SUB_KINDS[charges.get(t.transaction_id).kind] || SUB_KINDS.subscription : '');
     const list = txs
       .filter((t) => String(t.date).startsWith(fui.month))
-      .filter((t) => !fui.category || (primaryOf(t) === fui.category && counted(t) && !isTransfer(t, kindAt(t)) && !isIncome(t) && !isOtherIn(t, kindAt(t))))
-      .filter((t) => !q || amountHit(t) || [payee(t), t.name, t.original_description, categoryName(primaryOf(t)), acct.get(t.account_id)?.name, acct.get(t.account_id)?.institutionName, holderLabel(holderOf(t, split)), String(Math.abs(t.amount))].some((v) => String(v || '').toLowerCase().includes(q)))
+      .filter((t) => !fui.category || (categoryOf(t) === fui.category && spends(t)))
+      .filter((t) => !q || amountHit(t) || [payee(t), t.name, t.original_description, categoryLine(t), subLabel(t), acct.get(t.account_id)?.name, acct.get(t.account_id)?.institutionName, holderLabel(holderOf(t, split)), String(Math.abs(t.amount))].some((v) => String(v || '').toLowerCase().includes(q)))
       .sort((a, b) => String(b.date).localeCompare(String(a.date)) || String(b.datetime || '').localeCompare(String(a.datetime || '')));
     const rows = list.slice(0, fui.shown).map((t) => {
       const a = acct.get(t.account_id);
       const tag = isTransfer(t, kindAt(t)) ? 'transfer, not counted' : isIncome(t) ? 'income' : !counted(t) ? 'not counted' : isOtherIn(t, kindAt(t)) ? 'money in, not counted' : '';
-      const prim = categoryName(primaryOf(t)), det = detailedOf(t) ? categoryName(detailedOf(t), primaryOf(t)) : '';
       // Plaid's own confidence: a guess it is unsure of says so (TXN-006)
       const unsure = ['LOW', 'UNKNOWN'].includes(t.personal_finance_category?.confidence_level) ? ' (Plaid unsure)' : '';
-      // the detail in lower case after the colon, but an acronym stays as it is: "Bank fees: ATM fees"
-      const lowerFirst = (x) => (/^[A-Z]{2,}\b/.test(x) ? x : x.charAt(0).toLowerCase() + x.slice(1));
-      const cat = (det && det.toLowerCase() !== prim.toLowerCase() ? `${prim}: ${lowerFirst(det)}` : prim) + unsure;
+      const cat = categoryLine(t) + unsure, sub = subLabel(t);
       return `<tr><td>${fmt.date(t.date, { month: 'short', day: 'numeric' })}${t.pending ? '<small>pending</small>' : ''}</td>
-        <td class="nm"><b>${esc(payee(t))}</b><small>${esc([cat, a ? accountLabel(a) : '', holderLabel(holderOf(t, split)), tag].filter(Boolean).join(' · '))}</small></td>
+        <td class="nm"><b>${esc(payee(t))}</b>${sub ? ` <span class="badge">${esc(sub)}</span>` : ''}<small>${esc([cat, a ? accountLabel(a) : '', holderLabel(holderOf(t, split)), tag].filter(Boolean).join(' · '))}</small></td>
         <td class="num">${fmt.usdSigned(signedAmount(t))}</td></tr>`;
     }).join('');
     const busy = importing();
@@ -435,7 +634,9 @@ export function financeViews({ $, esc, pl, plural, store, toast }) {
     if (gate(el, true)) return;
     const data = d();
     const rows = holdingRows(data.holdings, data.securities, data.accounts);
-    const groups = holdingsByAccount(rows);
+    // biggest first, unless you arranged them on Accounts
+    const own = finance.order.items.length || finance.order.accounts.length;
+    const groups = byOrder(holdingsByAccount(rows), own ? data.accounts.map((a) => a.account_id) : [], (g) => g.accountId);
     const invAccounts = data.accounts.filter((a) => kindOf(a) === 'investments');
     const notes = itemNotes('investments');
     if (!invAccounts.length) {
@@ -730,7 +931,120 @@ export function financeViews({ $, esc, pl, plural, store, toast }) {
     return { words: [it.lastRefresh ? `Updated ${fmt.ago(it.lastRefresh)}` : 'Not read yet', importingWords].filter(Boolean).join(' · '), act: null, bad: false };
   }
 
+  // Moving on Accounts: an institution by its heading, an account by its row, inside its own
+  // institution. Press and hold it still, and it lifts to be dragged; a drag right away selects text
+  // (or scrolls, with a finger). Buttons and links do their own thing. By keyboard: Alt and an arrow.
+  const HOLD_MS = 350;
+  const place = (what, id, to) => finance.place(what, id, to).catch((err) => toast(`Could not save the order: ${err.message}`));
+  function handleOf(target) {
+    if (target.closest?.('a, button, summary, input, select')) return null;
+    const row = target.closest?.('table.acct.drags tr[data-sort-account]');
+    const card = row ? null : target.closest?.('.inst-hd')?.closest('.inst-card.drags');
+    const el = row || card;
+    if (!el) return null;
+    const siblings = [...el.parentElement.children].filter((x) => x.matches(row ? 'tr[data-sort-account]' : '.inst-card'));
+    return { el, siblings, what: row ? 'account' : 'item', id: row ? row.dataset.sortAccount : card.dataset.sortItem };
+  }
+  document.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.ctrlKey || !e.isPrimary || fui.drag) return;
+    const h = handleOf(e.target);
+    if (!h) return;
+    const { el, siblings, what, id } = h;
+    const from = siblings.indexOf(el), page = el.parentElement;
+    const grab = e.clientY - el.getBoundingClientRect().top;
+    let y = e.clientY, to = from, tops = [], heights = [], step = 0, frame = 0;
+    // a table row is moved by its cells: not every browser moves the row itself
+    const shift = (x, by) => { for (const c of what === 'account' ? x.children : [x]) c.style.transform = by ? `translateY(${by}px)` : ''; };
+    const start = () => {
+      fui.drag = id;
+      getSelection()?.removeAllRanges();
+      document.documentElement.classList.add('dragging');
+      // institutions fold to their headings (app.css), so none is a long way off; the folded list is
+      // put where the one held is still under the pointer, and the page keeps its length
+      const was = page.offsetHeight, topWas = el.offsetTop, scrolled = window.scrollY;
+      page.classList.add(`sorting-${what}`);
+      el.classList.add('dragged');
+      if (what === 'item') {
+        const down = topWas - el.offsetTop;
+        page.style.marginBottom = `${was - page.offsetHeight - down}px`;
+        page.style.marginTop = `${parseFloat(getComputedStyle(page).marginTop) + down}px`;
+        window.scrollTo({ top: scrolled, behavior: 'instant' });
+      }
+      const rects = siblings.map((x) => x.getBoundingClientRect());
+      tops = rects.map((r) => r.top + window.scrollY);
+      heights = rects.map((r) => r.height);
+      step = heights[from] + (rects.length > 1 ? rects[1].top - rects[0].bottom : 0);
+      frame = requestAnimationFrame(follow);
+    };
+    const paint = () => {
+      const last = siblings.length - 1;
+      const top = Math.min(Math.max(y + window.scrollY - grab, tops[0]), tops[last] + heights[last] - heights[from]);
+      // past the middle of a neighbour, that neighbour makes room
+      to = from;
+      while (to < last && top + heights[from] > tops[to + 1] + heights[to + 1] / 2) to += 1;
+      while (to > 0 && top < tops[to - 1] + heights[to - 1] / 2) to -= 1;
+      siblings.forEach((x, i) => shift(x, x === el ? top - tops[from] : i > from && i <= to ? -step : i < from && i >= to ? step : 0));
+    };
+    // near the top or bottom of the window the page scrolls along
+    const follow = () => {
+      const edge = 56, by = y < edge ? y - edge : y > innerHeight - edge ? y - (innerHeight - edge) : 0;
+      if (by) window.scrollBy({ top: Math.max(-14, Math.min(14, by / 3)), behavior: 'instant' });
+      paint();
+      frame = requestAnimationFrame(follow);
+    };
+    const move = (ev) => {
+      if (ev.pointerId !== e.pointerId) return;
+      y = ev.clientY;
+      // moved before it lifted: text is being selected, or the page scrolled
+      if (!fui.drag && Math.hypot(y - e.clientY, ev.clientX - e.clientX) > 5) return end(false);
+      if (fui.drag) ev.preventDefault();
+    };
+    const end = (keep) => {
+      clearTimeout(hold);
+      removeEventListener('pointermove', move);
+      removeEventListener('pointerup', up);
+      removeEventListener('pointercancel', cancel);
+      removeEventListener('blur', cancel);
+      removeEventListener('keydown', key, true);
+      if (!fui.drag) return;
+      cancelAnimationFrame(frame);
+      if (keep) paint();
+      fui.drag = null;
+      document.documentElement.classList.remove('dragging');
+      if (keep) place(what, id, to); // draws it, when that changed anything
+      if (el.isConnected) finance._emit();
+      // the institutions unfold: keep the one just moved where it was let go
+      const now = what === 'item' && document.querySelector(`[data-sort-item="${CSS.escape(id)}"]`);
+      if (now) window.scrollBy({ top: now.getBoundingClientRect().top - (y - grab), behavior: 'instant' });
+    };
+    const up = (ev) => { if (ev.pointerId === e.pointerId) end(true); };
+    const cancel = () => end(false);
+    const key = (ev) => { if (ev.key === 'Escape' && fui.drag) { ev.preventDefault(); ev.stopPropagation(); end(false); } };
+    const hold = setTimeout(() => { if (el.isConnected) start(); else end(false); }, HOLD_MS);
+    addEventListener('pointermove', move);
+    addEventListener('pointerup', up);
+    addEventListener('pointercancel', cancel);
+    addEventListener('blur', cancel);
+    addEventListener('keydown', key, true);
+  });
+  // a bank's logo is a picture, which a browser would drag by itself
+  document.addEventListener('dragstart', (e) => { if (fui.drag || e.target.closest?.('.inst-card.drags .inst-hd')) e.preventDefault(); });
+  // while one is held: no text selected, no menu from a long press, no page scrolled by the finger
+  for (const type of ['selectstart', 'contextmenu']) document.addEventListener(type, (e) => { if (fui.drag) e.preventDefault(); });
+  document.addEventListener('touchmove', (e) => { if (fui.drag) e.preventDefault(); }, { passive: false });
+  document.addEventListener('keydown', (e) => {
+    const by = { ArrowUp: -1, ArrowDown: 1 }[e.key];
+    if (!by || !e.altKey || fui.drag || !e.target.matches?.('[data-move]')) return;
+    e.preventDefault();
+    const { what, id, siblings, el } = handleOf(e.target), key = e.target.dataset.focus;
+    place(what, id, siblings.indexOf(el) + by);
+    const now = document.querySelector(`[data-focus="${CSS.escape(key)}"]`);
+    now?.focus({ preventScroll: true });
+    now?.scrollIntoView({ block: 'nearest' });
+  });
+
   function drawAccounts(el) {
+    if (fui.drag) return; // a draw would take away what is being dragged: the drop draws it
     if (gate(el, false)) return;
     const data = d();
     const prod = data.env === 'production';
@@ -750,18 +1064,20 @@ export function financeViews({ $, esc, pl, plural, store, toast }) {
         ? `Cardholders: ${nm.map(holderLabel).join(', ')}${nm.length === 1 ? ', and rows with none' : ''}`
         : `One cardholder on every row (${holderLabel(nm[0])}): nothing to split`;
     };
-    const card = (it) => {
+    // what a heading or a row needs to be moved by keyboard
+    const movable = (id, i, count) => (count < 2 ? '' : ` tabindex="0" data-move data-focus="move:${esc(id)}" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" aria-description="${i + 1} of ${count}. To move it, press Alt and the up or down arrow."`);
+    const card = (it, at) => {
       const st = itemStatus(it), going = fui.disconnecting.has(it.itemId);
       const accounts = data.accounts.filter((a) => a.itemId === it.itemId);
-      return `<section class="card wide inst-card"><div class="hd inst-hd">
+      return `<section class="card wide inst-card${data.items.length > 1 ? ' drags' : ''}" data-sort-item="${esc(it.itemId)}"><div class="hd inst-hd"${data.items.length > 1 ? ` role="group" aria-label="${esc(it.institutionName)}"` : ''}${movable(it.itemId, at, data.items.length)}>
           <span class="inst-name">${it.logo ? `<img class="inst-logo" src="${esc(it.logo)}" alt="" width="28" height="28" data-letter="${esc(initial(it.institutionName))}">` : `<span class="inst-dot" aria-hidden="true">${esc(initial(it.institutionName))}</span>`}<span><h2>${esc(it.institutionName)}</h2><small class="${st.bad ? 'flag' : ''}">${esc(st.words)}</small></span></span>
           <span class="acts">${going ? `<button class="btn plain compact" type="button" data-focus="disconnect:${esc(it.itemId)}" aria-busy="true" aria-disabled="true">Disconnecting…</button>` : `
             ${st.act === 'reconnect' ? `<a class="btn solid compact" href="${CONNECT}?item=${encodeURIComponent(it.itemId)}&mode=reconnect">Reconnect</a>` : ''}
             ${it.gone ? '' : `<a class="btn plain compact" href="${CONNECT}?item=${encodeURIComponent(it.itemId)}&mode=accounts" title="Choose which accounts Plaid shares. Same connection: nothing new is used.">Change accounts</a>`}
             <button class="btn plain compact" type="button" data-disconnect="${esc(it.itemId)}" data-focus="disconnect:${esc(it.itemId)}">Disconnect</button>`}
           </span></div>
-        <div class="tablewrap">${accounts.length ? `<table class="acct"><thead><tr><th>Account</th><th class="kind">Kind</th><th>Balance</th><th>Available</th></tr></thead><tbody>
-          ${accounts.map((a) => `<tr><td class="nm"><b>${esc(a.name)}</b><small>${esc([a.official_name && a.official_name !== a.name ? a.official_name : '', a.mask && !hasMaskInName(a) ? `••${a.mask}` : ''].filter(Boolean).join(' · '))}</small>${kindOf(a) === 'credit' ? `<small class="holders">${esc(holderNote(it, a))}</small>` : ''}<small class="kind-inline">${esc(`${KINDS[kindOf(a)].name} · ${subtypeName(a.subtype || a.type)}`)}</small></td>
+        <div class="tablewrap">${accounts.length ? `<table class="acct${accounts.length > 1 ? ' drags' : ''}"><thead><tr><th>Account</th><th class="kind">Kind</th><th>Balance</th><th>Available</th></tr></thead><tbody>
+          ${accounts.map((a, i) => `<tr data-sort-account="${esc(a.account_id)}"${movable(a.account_id, i, accounts.length)}><td class="nm"><b>${esc(a.name)}</b><small>${esc([a.official_name && a.official_name !== a.name ? a.official_name : '', a.mask && !hasMaskInName(a) ? `••${a.mask}` : ''].filter(Boolean).join(' · '))}</small>${kindOf(a) === 'credit' ? `<small class="holders">${esc(holderNote(it, a))}</small>` : ''}<small class="kind-inline">${esc(`${KINDS[kindOf(a)].name} · ${subtypeName(a.subtype || a.type)}`)}</small></td>
             <td class="kind">${esc(KINDS[kindOf(a)].name)}<small>${esc(subtypeName(a.subtype || a.type))}</small></td>
             <td>${fmt.usd(a.balances?.current)}${a.balances?.iso_currency_code && a.balances.iso_currency_code !== 'USD' ? `<small>${esc(a.balances.iso_currency_code)}</small>` : ''}</td>
             <td>${a.balances?.available != null ? fmt.usd(a.balances.available) : a.balances?.limit != null ? `${fmt.usd(a.balances.limit)}<small>limit</small>` : fmt.DASH}</td></tr>`).join('')}</tbody></table>`
@@ -789,6 +1105,14 @@ export function financeViews({ $, esc, pl, plural, store, toast }) {
     if ((b = on('[data-month]'))) { fui.month = b.dataset.month; fui.category = null; fui.shown = SHOW_STEP; render(); return true; }
     if ((b = on('[data-cat]'))) { fui.category = fui.category === b.dataset.cat ? null : b.dataset.cat; fui.shown = SHOW_STEP; render(); return true; }
     if (on('[data-cat-clear]')) { fui.category = null; render(); $('spend-search')?.focus(); return true; }
+    if (on('[data-income-show]')) { fui.showIncome = !fui.showIncome; render(); return true; }
+    if (on('[data-income-scale]') || on('[data-income-keep]')) {
+      const c = on('[data-income-keep]') ? 1 : paySplit().change;
+      if (c) answerPay(c);
+      return true;
+    }
+    if (on('[data-income-edit]')) { openIncome(); return true; }
+    if (on('[data-act="income-cancel"]')) { $('income-dialog').close(); return true; }
     if (on('[data-more]')) { fui.shown += SHOW_STEP; render(); return true; }
     if (on('[data-fin-refresh]')) { finance.refresh(true); return true; }
     if ((b = on('[data-disconnect]'))) {

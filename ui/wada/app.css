@@ -199,6 +199,8 @@ td:last-child, th:last-child { padding-right: 14px; }
 td small { display: block; padding-top: 1px; font-size: 12px; color: var(--muted); }
 td.nm { white-space: normal; min-width: 220px; }
 td.nm b { font-weight: 600; }
+/* a label on a row, not a control: an outline, so it never reads as something to press */
+.badge { display: inline-block; margin-left: 4px; padding: 0 7px; border: 1px solid var(--line); border-radius: 9px; color: var(--muted); font-size: 12px; font-weight: 500; line-height: 16px; white-space: nowrap; }
 tbody tr:hover td { background: var(--sunken); }
 tbody tr[data-key] { cursor: pointer; }   /* anywhere on a row opens it */
 tr.sel td, tbody tr.sel:hover td { background: var(--tint); }
@@ -433,8 +435,6 @@ tfoot td small { font-weight: 400; }
 
 /* net worth: what you have and owe, and by institution */
 .rows.nw .r { grid-template-columns: 1fr 56px 96px 120px; }
-.rows.nw + .rows.nw { margin-top: 22px; }
-.rows.inst .r { grid-template-columns: 1fr 120px 120px 120px; }
 .rows .nm { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* the net-worth line: 2px, a 10% wash, the last day a ringed dot; a crosshair and a readout follow */
@@ -500,6 +500,13 @@ table.tx td.nm { min-width: 0; }
 .inst-card .tablewrap { padding: 4px 0 6px; }
 .inst-hd { align-items: center; flex-wrap: wrap; padding-bottom: 12px; }
 .inst-hd .acts { flex-wrap: wrap; justify-content: flex-start; }
+.drags > .inst-hd, table.acct.drags tbody tr { -webkit-touch-callout: none; }
+[data-move]:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.dragging, .dragging * { cursor: grabbing !important; user-select: none; -webkit-user-select: none; }
+.sorting-item .tablewrap { display: none; }
+.inst-card.dragged { position: relative; z-index: 5; border-color: var(--control); box-shadow: 0 12px 32px rgb(0 0 0 / 0.18); }
+tr.dragged td, tbody tr.dragged:hover td { position: relative; z-index: 2; background: var(--sunken); }
+.moving .sorting-item > :not(.dragged), .moving .sorting-account > :not(.dragged) > td { transition: transform var(--d-fast); }
 .inst-name { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .inst-name img { width: 28px; height: 28px; border-radius: 6px; flex: none; }
 .inst-name small { display: block; font-size: 12px; color: var(--muted); }
@@ -583,9 +590,6 @@ table.subs td.chg .btn + .btn { margin-left: 6px; }
   .rows.nw .r { grid-template-columns: minmax(0, 1fr) 104px; }
   .rows.nw .r > :is(:nth-child(2), :nth-child(3)) { display: none; }
   .rows.nw .r > :nth-child(4) { display: block; }
-  .rows.inst .r { grid-template-columns: minmax(0, 1fr) 104px; }
-  .rows.inst .r > :is(:nth-child(2), :nth-child(3)) { display: none; }
-  .rows.inst .r > :nth-child(4) { display: block; }
   .rows.soon .r > :nth-child(3) { display: block; }
   table.subs :is(th, td):is(:nth-child(2), :nth-child(4), :nth-child(5)) { display: none; }
   table.subs .freq-inline { display: block; }
@@ -623,4 +627,49 @@ table.subs td.chg .btn + .btn { margin-left: 6px; }
 /* investments: retirement and the rest, two figures side by side at every width */
 .stats.two { grid-template-columns: repeat(2, 1fr); margin-top: 20px; }
 .stats.two .stat:nth-child(2) { border-left: 1px solid var(--line); border-top: 0; }
+/* net worth: the income and the three savings rates */
+#savings { margin-top: 20px; }
+.stats.four { grid-template-columns: repeat(4, 1fr); }
+.payline { padding: 12px 22px; border-top: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+.payline.ask { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 20px; color: var(--text); }
+.payline.ask p { flex: 1 1 320px; }
+.stats.four .stat:nth-child(n+2) { border-left: 1px solid var(--line); border-top: 0; }
+.stats.four .n { white-space: normal; }
+.stats.four .btns { margin-top: 10px; }
+@media (max-width: 1000px) {
+  .stats.four { grid-template-columns: 1fr 1fr; }
+  .stats.four .stat:nth-child(3) { border-left: 0; }
+  .stats.four .stat:nth-child(n+3) { border-top: 1px solid var(--line); }
+}
+@media (max-width: 720px) {
+  .stats.four { grid-template-columns: 1fr; }
+  .stats.four .stat:nth-child(n+2) { border-left: 0; border-top: 1px solid var(--line); }
+}
+/* what the savings rates are made of, and the split in the form */
+.how { margin: 0; padding: 12px 22px; border-top: 1px solid var(--line); }
+.how[open] { padding-bottom: 20px; }
+.how h3 { margin: 18px 0 0; font-size: 14px; font-weight: 600; }
+.how .sub { margin: 6px 0 0; }
+.how table { width: 100%; max-width: 720px; }
+.how td:first-child { text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.how td:not(:first-child) { text-align: right; white-space: nowrap; }
+.how .sum td { font-weight: 600; }
+.how > h3:first-child { margin-top: 4px; }
+.how .goes { margin-top: 8px; }
+.how .goes :is(td, th) { padding: 7px 8px; }
+.how .goes :is(td, th):first-child { padding-left: 0; }
+.how .goes td:nth-child(2) small { display: inline; }
+.splitrow { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.splitrow:first-child { padding-top: 0; }
+.splitrow > :first-child { grid-column: 1 / 3; }
+.splitrow > :last-child { grid-column: 2 / 4; }
+.splitfoot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-top: 10px; font-size: 13px; }
+#i-total.off { font-weight: 600; }
+.masked { -webkit-text-security: disc; }
+/* a $ before or a % after what is typed */
+.affix { position: relative; display: block; }
+.affix i { position: absolute; top: 0; left: 11px; line-height: 38px; font-style: normal; color: var(--muted); pointer-events: none; }
+.affix.after i { left: auto; right: 11px; }
+.field .affix input { padding-left: 25px; }
+.field .affix.after input { padding-left: 11px; padding-right: 30px; }
 .sub.holdnote { padding: 12px 22px 16px; margin: 0; }

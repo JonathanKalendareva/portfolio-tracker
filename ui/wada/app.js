@@ -6,6 +6,7 @@ import { motion, flip, changeNumber, spin, leave, glide, movePill, enter, repain
 import { finance } from '/shared/finance.js';
 import { financeViews } from './finance.js';
 import { subscriptions } from '/shared/subscriptions.js';
+import { income } from '/shared/income.js';
 import { keepAlive } from '/ui/alive.js';
 
 const P = window.WadaPalettes;
@@ -934,8 +935,10 @@ paint();
 store.subscribe(storeChanged);
 finance.subscribe(financeChanged);
 subscriptions.subscribe(render);
+income.subscribe(render);
 route();
 readServerPrefs();
 store.load();
 finance.load();
 subscriptions.load();
+income.load();

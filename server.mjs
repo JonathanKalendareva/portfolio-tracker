@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { pipeline } from 'node:stream';
 import { createPlaid } from './plaid.mjs';
 import { createSubscriptions } from './subscriptions.mjs';
+import { createIncome } from './income.mjs';
 import { compute } from './shared/core.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -77,10 +78,6 @@ const CONNECT_CSP = [
   "frame-ancestors 'self'",
 ].join('; ');
 
-// The mock-ups (/ui/mockups/) keep their scripts inline and fetch nothing: inline scripts are
-// allowed there only, and they may not talk to any server, this one included.
-const MOCKUP_CSP = CSP.replace("script-src 'self'", "script-src 'self' 'unsafe-inline'").replace("connect-src 'self'", "connect-src 'none'");
-
 const SYMBOLS = { gold: 'XAU', silver: 'XAG', platinum: 'XPT', palladium: 'XPD' };
 const METALS = Object.keys(SYMBOLS);
 const FORMS = ['bar', 'coin', 'round', 'other'];
@@ -91,8 +88,7 @@ const OZ_PER = { oz: 1, g: 1 / 31.1034768, kg: 1000 / 31.1034768 };
 const CHANGE_DAYS = [1, 7, 30]; // how far back the dashboard's change line can look
 
 // Today as YYYY-MM-DD by this machine's clock, not UTC.
-function localDay() {
-  const d = new Date();
+function localDay(d = new Date()) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
@@ -255,6 +251,8 @@ function cleanItem(input, prev = {}) {
 //   motion   'none' (still) | 'lively' | 'bold'
 //   marks    the pair of colours Allocation's marks take: 'own' (the combination's), or a pair's id
 //            in ui/wada/palettes.js (PAIRS), which decides what an id it does not know means
+//   order    how the Accounts page is arranged: { items: [itemId...], accounts: [account_id...] }
+const ids = (v) => [...new Set((Array.isArray(v) ? v : []).filter((x) => /^[\w-]{1,100}$/.test(x)))].slice(0, 1000);
 function cleanSettings(s = {}) {
   const palette = Number(s.palette);
   return {
@@ -263,6 +261,7 @@ function cleanSettings(s = {}) {
     gainLoss: s.gainLoss === 'plain' ? 'plain' : 'colour',
     motion: MOTIONS.includes(s.motion) ? s.motion : 'none',
     marks: /^[a-z-]{1,40}$/.test(s.marks || '') ? s.marks : 'own',
+    order: { items: ids(s.order?.items), accounts: ids(s.order?.accounts) },
   };
 }
 
@@ -542,6 +541,7 @@ async function goldMelt() {
 
 const plaid = createPlaid({ dataDir: DATA_DIR, fail, localDay, goldMelt });
 const subs = createSubscriptions({ dataDir: DATA_DIR, fail, localDay });
+const pay = createIncome({ dataDir: DATA_DIR, fail, localDay });
 
 // ---------------------------------------------------------------- stopping when nobody is looking
 
@@ -662,6 +662,8 @@ async function api(req, res, url) {
   if (resource === 'plaid' || resource === 'finance') return plaid.handle(req, res, url, { readJson, send });
   // subscriptions and bills kept by hand: subscriptions.mjs
   if (resource === 'subscriptions') return subs.handle(req, res, url, { readJson, send });
+  // pre-tax income and 401(k) contribution, typed in: income.mjs
+  if (resource === 'income' && parts.length === 2) return pay.handle(req, res, { readJson, send });
 
   if (resource === 'settings') {
     if (req.method === 'GET') return send(res, 200, await readSettings());
@@ -817,7 +819,7 @@ async function serveStatic(req, res, url) {
     'content-length': stat.size,
     'cache-control': 'no-store',
     'x-content-type-options': 'nosniff',
-    'content-security-policy': where[0] === 'ui' && where[1] === 'connect' ? CONNECT_CSP : where[0] === 'ui' && where[1] === 'mockups' ? MOCKUP_CSP : CSP,
+    'content-security-policy': where[0] === 'ui' && where[1] === 'connect' ? CONNECT_CSP : CSP,
     'referrer-policy': 'no-referrer',
   });
   if (req.method === 'HEAD') {

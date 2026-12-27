@@ -8,3 +8,8 @@ data/
 Portfolio Tracker.app/
 .DS_Store
 node_modules/
+
+# Exports and backups saved here by hand
+portfolio-tracker-*.json
+portfolio-tracker-*.csv
+income.json

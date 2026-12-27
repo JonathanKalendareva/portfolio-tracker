@@ -253,6 +253,36 @@
     </form>
   </dialog>
 
+  <dialog class="dialog" id="income-dialog" aria-labelledby="income-title">
+    <form id="income-form" novalidate autocomplete="off">
+      <h2 id="income-title">Income and 401(k)</h2>
+      <label class="field"><span>Pre-tax income ($ a year)</span>
+        <span class="affix"><i aria-hidden="true">$</i><input class="masked" id="i-income" inputmode="decimal" autocomplete="off" spellcheck="false" aria-describedby="ie-form"></span></label>
+      <label class="check" id="i-fix-row" hidden><input type="checkbox" id="i-fix"> I’m correcting a mistake: my pay did not change</label>
+      <div class="two">
+        <label class="field"><span id="i-contribution-name">Your 401(k) %</span>
+          <span class="affix after" id="i-contribution-unit"><i aria-hidden="true">%</i><input class="masked" id="i-contribution" inputmode="decimal" autocomplete="off" spellcheck="false" aria-describedby="i-hint ie-form"></span></label>
+        <label class="field"><span>Entered as</span>
+          <span class="select"><select id="i-basis"><option value="percent">% of pay</option><option value="year">$ yearly</option><option value="weekly">$ weekly</option><option value="biweekly">$ every 2 weeks</option><option value="semimonthly">$ twice a month</option><option value="monthly">$ monthly</option></select></span></label>
+      </div>
+      <p class="hint" id="i-hint"></p>
+      <fieldset class="field" id="i-split" aria-describedby="i-hint2 ie-split"><legend>Where your take-home pay goes</legend>
+        <div id="i-rows"></div>
+        <div class="splitfoot"><button class="btn plain compact" type="button" id="i-add">Add account</button><span id="i-total" role="status"></span></div>
+        <p class="err block" id="ie-split" role="alert" hidden></p>
+      </fieldset>
+      <p class="hint" id="i-hint2">Percents of the pay you take home, after tax. Your 401(k) is not here: it comes out before.</p>
+      <label class="field"><span>Employer’s 401(k) match, % of pay (optional)</span>
+        <span class="affix after"><i aria-hidden="true">%</i><input id="i-match" inputmode="decimal" autocomplete="off" spellcheck="false" aria-describedby="i-hint3 ie-form"></span></label>
+      <p class="hint" id="i-hint3">Only adds a “with match” figure beside your own. All of this stays on this Mac.</p>
+      <label class="check"><input type="checkbox" id="i-show"> Show what I type</label>
+      <p class="err block" id="ie-form" role="alert" hidden></p>
+      <div class="btns">
+        <button class="btn plain" type="button" data-act="income-cancel">Cancel</button>
+        <button class="btn solid" type="submit" id="i-save">Save</button>
+      </div>
+    </form>
+  </dialog>
 
   <div class="toast" id="toast" role="status" hidden></div>
   <input type="file" id="file" accept="application/json,.json" hidden>
