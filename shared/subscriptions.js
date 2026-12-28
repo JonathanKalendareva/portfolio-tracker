@@ -3,12 +3,14 @@
 // Each entry: { id, name, amount, cadence, next, kind, note }. `next` is any date it is charged on;
 // the next one on or after today is worked out from it, so the list never goes stale.
 
+import { call, localDay } from './common.js';
+
 export const CADENCES = { weekly: 'Weekly', monthly: 'Monthly', quarterly: 'Every 3 months', yearly: 'Yearly' };
 export const KINDS = { subscription: 'Subscription', bill: 'Bill' };
 const PER_MONTH = { weekly: 52 / 12, monthly: 1, quarterly: 1 / 3, yearly: 1 / 12 };
 const MONTHS = { monthly: 1, quarterly: 3, yearly: 12 };
 
-const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const iso = localDay;
 const parse = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
 
 // The k-th charge after `anchor`: by weeks, or by months on the anchor's day of the month (the 31st
@@ -67,41 +69,52 @@ const NOISE = new Set(['the', 'and', 'inc', 'llc', 'ltd', 'co', 'corp', 'com', '
 const nameWords = (s) => { const all = wordsOf(s), kept = all.filter((w) => !NOISE.has(w)); return kept.length ? kept : all; };
 const within = (amount, x, part) => Math.abs(amount - x.amount) <= x.amount * part + 0.005;
 
-// Is `day` within `slack` days of one of the entry's charges, before the anchor date or after it?
-function nearCharge(x, day, slack) {
+const gap = (a, b) => Math.round((parse(a) - parse(b)) / 86400_000); // days from b to a
+
+// Is `day` at most `early` days before or `late` days after one of the entry's charges, on either side
+// of its own date?
+function nearCharge(x, day, early, late = early) {
   if (!x.next || !CADENCES[x.cadence]) return false;
-  const gap = (a, b) => Math.round((parse(a) - parse(b)) / 86400_000);
   const k = Math.round(gap(day, x.next) / (x.cadence === 'weekly' ? 7 : MONTHS[x.cadence] * 30.44));
-  return [k - 1, k, k + 1].some((i) => Math.abs(gap(day, step(x.next, x.cadence, i))) <= slack);
+  return [k - 1, k, k + 1].some((i) => { const off = gap(day, step(x.next, x.cadence, i)); return off >= -early && off <= late; });
 }
 
 // subscriptionCharges(list, transactions) -> Map of transaction_id -> the entry it is a charge of.
 // Give it the rows that count as spending; money coming in is never a charge. The entries are typed
 // by hand, so the names rarely agree letter for letter. A row is a charge when
-//   - its description has every word of the entry's name, and the amount is near (within 25%: tax,
-//     a price rise); or
+//   - its description has every word of the entry's name, and the amount is the same to 1%, or near
+//     (within 25%: tax, a price rise) on about the day it is due, or near with the same amount again
+//     one or more periods away (a new price on a day of its own). Another amount on any other day is
+//     an ordinary purchase from that company, except for a bill: those differ every month, and little
+//     else is bought from a power company; or
 //   - the names share some words only ("Main Street gym", "Amazon Prime" at Amazon), and the amount is the
 //     same to 1%, or near (12%) on about the day it is due.
 // An entry whose name is found nowhere ("Gym") goes by its amount to the cent on about the day it is
 // due, but only for a payee that did so at least twice. The nearest amount wins between entries.
 export function subscriptionCharges(list = [], transactions = []) {
   const entries = list.filter((x) => x.amount > 0).map((x) => { const words = nameWords(x.name); return { x, words, joined: words.join('') }; });
-  const out = new Map(), named = new Set();
+  const out = new Map(), named = new Set(), maybe = [];
   if (!entries.length) return out;
   const rows = transactions.filter((t) => t.amount > 0 && t.date);
+  const onTime = (x, t, early, late) => [t.date, t.authorized_date].some((day) => day && (x.cadence === 'weekly' ? nearCharge(x, day, 2) : nearCharge(x, day, early, late)));
   for (const t of rows) {
+    if (!entries.some(({ x }) => within(t.amount, x, 0.25))) continue; // most rows: no need to read the name
     const text = [t.merchant_name, t.name, t.original_description].filter(Boolean).join(' ');
-    const has = new Set(wordsOf(text)), run = wordsOf(text).join('');
+    const said = wordsOf(text), has = new Set(said), run = said.join('');
     let best = null;
     for (const { x, words, joined } of entries) {
       const all = words.length > 0 && (words.every((w) => has.has(w)) || (words.length > 1 && run.includes(joined)));
       const some = all || words.some((w) => w.length >= 4 && has.has(w));
-      const hit = (all && within(t.amount, x, 0.25)) || (some && (within(t.amount, x, 0.01) || (within(t.amount, x, 0.12) && nearCharge(x, t.date, 4))));
+      const hit = some && (within(t.amount, x, 0.01) || (within(t.amount, x, 0.12) && onTime(x, t, 4, 4)) || (all && within(t.amount, x, 0.25) && (x.kind === 'bill' || onTime(x, t, 3, 5))));
       const off = Math.abs(t.amount - x.amount);
       if (hit && (!best || off < best.off)) best = { x, off };
+      else if (!hit && all && within(t.amount, x, 0.25)) maybe.push({ t, x, off });
     }
     if (best) { out.set(t.transaction_id, best.x); named.add(best.x.id); }
   }
+  // a new price on a day of its own: the same amount again, whole periods away
+  const again = (p, q) => p.x === q.x && p.t !== q.t && Math.abs(p.t.amount - q.t.amount) <= 0.01 * p.t.amount + 0.005 && Math.abs(gap(p.t.date, q.t.date)) > 5 && nearCharge({ next: q.t.date, cadence: p.x.cadence }, p.t.date, p.x.cadence === 'weekly' ? 1 : 3);
+  for (const p of maybe.sort((a, b) => a.off - b.off)) if (!out.has(p.t.transaction_id) && maybe.some((q) => again(p, q))) { out.set(p.t.transaction_id, p.x); named.add(p.x.id); }
   for (const { x } of entries) {
     if (named.has(x.id)) continue;
     const byPayee = new Map();
@@ -126,14 +139,6 @@ export function subscriptionColumns() {
 
 // ---------------------------------------------------------------- the page's store
 
-async function call(method, url, body) {
-  const res = await fetch(url, { method, headers: body === undefined ? {} : { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
-  let data = null;
-  try { data = await res.json(); } catch { /* empty */ }
-  if (!res.ok) throw Object.assign(new Error(data?.error || `The server answered ${res.status}`), { status: res.status, data });
-  return data;
-}
-
 const listeners = new Set();
 
 export const subscriptions = {
@@ -152,7 +157,7 @@ export const subscriptions = {
     this.loaded = true;
     this._emit();
   },
-  async add(input) { const x = await call('POST', '/api/subscriptions', input); this.list.push(x); this._emit(); return x; },
+  async add(input) { const x = await call('POST', '/api/subscriptions', input); this.list = [...this.list, x]; this._emit(); return x; },
   async update(id, input) { const x = await call('PUT', `/api/subscriptions/${encodeURIComponent(id)}`, input); this.list = this.list.map((y) => (y.id === id ? x : y)); this._emit(); return x; },
   async remove(id) { const x = await call('DELETE', `/api/subscriptions/${encodeURIComponent(id)}`); this.list = this.list.filter((y) => y.id !== id); this._emit(); return x; },
   exportUrl(format = 'csv') { return `/api/subscriptions/export?format=${format}`; },

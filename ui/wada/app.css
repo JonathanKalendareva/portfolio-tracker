@@ -341,8 +341,8 @@ tfoot td small { font-weight: 400; }
    The tokens say how long and along what curve; motion.js reads the same ones.
      --d-fast  hover, press            --d-base  small things arriving, a number changing
      --d-move  rows, the tab's fill    --d-slow  panels, dialogs, a view arriving, a repaint
-     --d-data  bars, markers, counts   --d-spin  one turn of the refresh icon
-     --e-standard  moving across the page    --e-enter  arriving    --e-exit  leaving
+     --d-data  bars, markers, counts
+     --e-enter  arriving    --e-exit  leaving
      --e-spring    a small overshoot (lively only)
    Where the numbers come from:
      Lively  Carbon's "expressive" curves, and for things that travel the default spatial spring of
@@ -355,19 +355,19 @@ tfoot td small { font-weight: 400; }
              dialog, is animated in Chromium only (it needs `overlay` and a `display` transition);
              elsewhere they simply close.
    Only transform, opacity and colour move. The focus ring is never animated. */
-:root { --d-fast: 0ms; --d-base: 0ms; --d-move: 0ms; --d-slow: 0ms; --d-data: 0ms; --d-spin: 0ms;
-        --e-standard: linear; --e-enter: linear; --e-exit: linear; --e-spring: linear; --rise: 0px; --press: 1; --stagger: 0ms; }
+:root { --d-fast: 0ms; --d-base: 0ms; --d-move: 0ms; --d-slow: 0ms; --d-data: 0ms;
+        --e-enter: linear; --e-exit: linear; --e-spring: linear; --rise: 0px; --press: 1; --stagger: 0ms; }
 :root[data-motion="lively"] {
-  --d-fast: 150ms; --d-base: 240ms; --d-move: 300ms; --d-slow: 350ms; --d-data: 500ms; --d-spin: 900ms;
-  --e-standard: cubic-bezier(0.4, 0.14, 0.3, 1); --e-enter: cubic-bezier(0, 0, 0.3, 1); --e-exit: cubic-bezier(0.4, 0.14, 1, 1);
+  --d-fast: 150ms; --d-base: 240ms; --d-move: 300ms; --d-slow: 350ms; --d-data: 500ms;
+  --e-enter: cubic-bezier(0, 0, 0.3, 1); --e-exit: cubic-bezier(0.4, 0.14, 1, 1);
   --e-spring: cubic-bezier(0.38, 1.21, 0.22, 1);
   --rise: 10px; --press: 0.96; --stagger: 45ms; }
 
 /* Boldest: deliberately past the limits above, to be unmistakable. Long slides, a strong spring
    (Material 3 Expressive's fast spatial curve), big entrances, a deep press. */
 :root[data-motion="bold"] {
-  --d-fast: 180ms; --d-base: 340ms; --d-move: 520ms; --d-slow: 560ms; --d-data: 900ms; --d-spin: 900ms;
-  --e-standard: cubic-bezier(0.4, 0.14, 0.3, 1); --e-enter: cubic-bezier(0, 0, 0.3, 1); --e-exit: cubic-bezier(0.4, 0.14, 1, 1);
+  --d-fast: 180ms; --d-base: 340ms; --d-move: 520ms; --d-slow: 560ms; --d-data: 900ms;
+  --e-enter: cubic-bezier(0, 0, 0.3, 1); --e-exit: cubic-bezier(0.4, 0.14, 1, 1);
   --e-spring: cubic-bezier(0.42, 1.67, 0.21, 0.9); --rise: 28px; --press: 0.9; --stagger: 90ms; }
 
 /* things that are pressed: colour eases on hover, the thing gives a little under the pointer */
@@ -645,6 +645,28 @@ table.subs td.chg .btn + .btn { margin-left: 6px; }
   .stats.four { grid-template-columns: 1fr; }
   .stats.four .stat:nth-child(n+2) { border-left: 0; border-top: 1px solid var(--line); }
 }
+/* the card cycle budget on Spending */
+.budget { margin-bottom: 20px; }
+.budget .hd { padding-bottom: 16px; align-items: center; flex-wrap: wrap; }
+.budget .hd span { margin-left: auto; }
+@media (max-width: 720px) { .budget .hd span { margin-left: 0; flex: 1; } }
+.dialog h3.part { margin: 20px 0 4px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 14px; font-weight: 600; }
+/* the one bar: green, then yellow from half, then red when it is all spent */
+.flex { padding: 6px 22px 18px; }
+.flexhd { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 16px; }
+.flexhd h3 { font-size: 16px; font-weight: 600; }
+.flexhd p { color: var(--muted); font-variant-numeric: tabular-nums; }
+.flexhd b { color: var(--text); font-size: 18px; font-weight: 600; }
+.meter { height: 14px; margin: 10px 0 8px; border-radius: 7px; background: var(--line); overflow: hidden; }
+.meter i { display: block; height: 100%; border-radius: 7px; background: light-dark(#2b8a4f, #3fae6a); }
+.meter.near i { background: light-dark(#b27f00, #e8b931); }
+.meter.full i { background: light-dark(#c43d3d, #e25c5c); }
+.fixed { display: flex; align-items: center; justify-content: space-between; gap: 16px; width: calc(100% - 44px); margin: 0 22px 18px; padding: 12px 14px; border: 1px solid transparent; border-radius: 10px; background: var(--sunken); text-align: left; font-variant-numeric: tabular-nums; }
+.fixed:hover { border-color: var(--control); }
+.fixed.on { border-color: var(--focus); background: var(--tint); }
+.fixed small { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); }
+.fixed b { font-weight: 600; }
+@media print { .meter, .meter i { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
 /* what the savings rates are made of, and the split in the form */
 .how { margin: 0; padding: 12px 22px; border-top: 1px solid var(--line); }
 .how[open] { padding-bottom: 20px; }

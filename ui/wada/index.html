@@ -284,6 +284,30 @@
     </form>
   </dialog>
 
+  <dialog class="dialog" id="budget-dialog" aria-labelledby="budget-title">
+    <form id="budget-form" novalidate autocomplete="off">
+      <h2 id="budget-title">Everyday spending</h2>
+      <label class="field"><span>Funding account</span><span class="select"><select id="b-payer" aria-describedby="b-hint be-form"></select></span></label>
+      <p class="hint" id="b-hint">The account that pays your cards. Its balance is your limit, so raises and money you send people count by themselves.</p>
+      <label class="field"><span>Main card</span><span class="select"><select id="b-card" aria-describedby="b-hint2 be-form"></select></span></label>
+      <p class="hint" id="b-hint2">The budget runs from this card’s statement to its next one. What you owe on your other cards counts too, except the second card below.</p>
+      <label class="field" id="b-day-row" hidden><span>Day of the month its statement closes (1 to 31)</span><input id="b-day" inputmode="numeric" autocomplete="off" aria-describedby="b-hint3 be-form"></label>
+      <p class="hint" id="b-hint3" hidden>The bank did not send this card’s statement date. It is on any statement.</p>
+      <h3 class="part">Second budget (optional)</h3>
+      <p class="hint" id="b-hint4">For a card you pay from a different account. It gets a budget of its own and is left out of Everyday spending.</p>
+      <label class="field"><span>Name</span><input type="text" id="b-name2" autocomplete="off" maxlength="40" placeholder="Travel" aria-describedby="b-hint4"></label>
+      <label class="field"><span>Second funding account</span><span class="select"><select id="b-payer2" aria-describedby="b-hint4 be-form"></select></span></label>
+      <label class="field"><span>Second card</span><span class="select"><select id="b-card2" aria-describedby="b-hint4 be-form"></select></span></label>
+      <label class="field" id="b-day2-row" hidden><span>Day of the month its statement closes (1 to 31)</span><input id="b-day2" inputmode="numeric" autocomplete="off" aria-describedby="b-hint5 be-form"></label>
+      <p class="hint" id="b-hint5" hidden>The bank did not send the second card’s statement date. It is on any statement.</p>
+      <p class="err block" id="be-form" role="alert" hidden></p>
+      <div class="btns">
+        <button class="btn plain" type="button" data-act="budget-cancel">Cancel</button>
+        <button class="btn solid" type="submit" id="b-save">Save</button>
+      </div>
+    </form>
+  </dialog>
+
   <div class="toast" id="toast" role="status" hidden></div>
   <input type="file" id="file" accept="application/json,.json" hidden>
 

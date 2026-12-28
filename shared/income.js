@@ -2,6 +2,8 @@
 // it makes. Plaid is not asked for it: the app reads balances and holdings only, and a 401(k)'s
 // balance moves with the market and the employer's match too.
 
+import { call } from './common.js';
+
 // How the 401(k) contribution is given, and how many of it make a year (null: a percent of pay).
 export const BASES = { percent: null, year: 1, weekly: 52, biweekly: 26, semimonthly: 24, monthly: 12 };
 
@@ -14,14 +16,6 @@ export function preTaxRate({ income, contribution, basis } = {}) {
 
 // ---------------------------------------------------------------- the page's store
 
-async function call(method, body) {
-  const res = await fetch('/api/income', { method, headers: body === undefined ? {} : { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
-  let data = null;
-  try { data = await res.json(); } catch { /* empty */ }
-  if (!res.ok) throw new Error(data?.error || `The server answered ${res.status}`);
-  return data;
-}
-
 const listeners = new Set();
 
 export const income = {
@@ -30,8 +24,8 @@ export const income = {
   subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
   _emit() { for (const fn of listeners) { try { fn(this); } catch (err) { console.error(err); } } },
   async load() {
-    try { this.data = await call('GET'); this.error = null; } catch (err) { this.error = `Could not be read: ${err.message}`; }
+    try { this.data = await call('GET', '/api/income'); this.error = null; } catch (err) { this.error = `Could not be read: ${err.message}`; }
     this._emit();
   },
-  async save(x) { this.data = await call('PUT', x); this.error = null; this._emit(); },
+  async save(x) { this.data = await call('PUT', '/api/income', x); this.error = null; this._emit(); },
 };

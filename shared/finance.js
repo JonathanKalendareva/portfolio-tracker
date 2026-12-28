@@ -11,6 +11,8 @@
 // it comes in. A credit card's or a loan's current balance is what is owed. Only US dollars are
 // added up; an account in another currency is listed and left out of the sums.
 
+import { call, localDay } from './common.js';
+
 export const KINDS = {
   cash: { key: 'cash', name: 'Cash', debt: false },
   investments: { key: 'investments', name: 'Investments', debt: false },
@@ -138,7 +140,6 @@ const toInvestments = (t) => /^TRANSFER_(IN|OUT)$/.test(primaryOf(t)) && /INVEST
 // A loan paid from a bank account (a card being paid is not a loan here).
 const loanPaid = (t) => primaryOf(t) === 'LOAN_PAYMENTS' && detailedOf(t) !== 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT';
 const daysApart = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) / 86400000;
-const localToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 
 // Money moved between two accounts here (a card paid from a bank, savings to checking) shows as two
 // rows, and the banks may date them days apart: a card can show the payment before the bank takes
@@ -201,7 +202,7 @@ export function movesNear(transactions = [], accounts = [], day, { span = 3, lim
 //     out. Loans: plus each loan payment made from a bank account after the day, so a payment does
 //     not make the past read richer; interest accrued is not known, so this too is an estimate.
 //     Other assets: flat.
-export function rebuildHistory({ accounts = [], transactions = [], parked = null, lots = [], prices = {}, until, today = localToday(), maxDays = 730, anchor = null } = {}) {
+export function rebuildHistory({ accounts = [], transactions = [], parked = null, lots = [], prices = {}, until, today = localDay(), maxDays = 730, anchor = null } = {}) {
   const w = netWorth(accounts, 0, parked);
   const kind = new Map();
   for (const a of accounts) if (isUsd(a) && accountValue(a) != null) kind.set(a.account_id, kindOf(a));
@@ -737,14 +738,6 @@ export function exportTable(what, data) {
 
 // ---------------------------------------------------------------- the store
 
-async function call(method, url, body) {
-  const res = await fetch(url, { method, headers: body === undefined ? {} : { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
-  let data = null;
-  try { data = await res.json(); } catch { /* empty */ }
-  if (!res.ok) throw Object.assign(new Error(data?.error || `The server answered ${res.status}`), { status: res.status, data });
-  return data;
-}
-
 const listeners = new Set();
 
 // A list in a saved order of ids. What the order does not name (a bank added since) keeps its place
@@ -768,6 +761,7 @@ export const finance = {
   loaded: false,
   busy: false, // a refresh is running
   error: null,
+  budget: { payer: null, card: null, day: null, extra: null }, // the budget on Spending (shared/budget.js), kept there too
   order: { items: [], accounts: [] }, // your own order, kept in the server's settings
 
   subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
@@ -778,6 +772,7 @@ export const finance = {
     try {
       const [data, settings] = await Promise.all([call('GET', '/api/finance'), call('GET', '/api/settings').catch(() => null)]);
       if (settings?.order) this.order = settings.order;
+      if (settings?.budget) this.budget = settings.budget;
       this.data = arranged(data, this.order);
       this.error = null;
     } catch (err) {
@@ -795,7 +790,9 @@ export const finance = {
     this.busy = true;
     this._emit();
     try {
-      this.data = arranged(await call('POST', '/api/finance/refresh', { force }), this.order);
+      // have: the figures this page holds. When they are still the newest, they are not sent again.
+      const got = await call('POST', '/api/finance/refresh', { force, have: this.data?.stamp }, { wait: 15 * 60_000 }); // a bank's first read can take minutes
+      if (!got.same) this.data = arranged(got, this.order);
       this.error = null;
     } catch (err) {
       this.error = `Could not update from Plaid: ${err.message}`;
@@ -830,6 +827,12 @@ export const finance = {
     await this._saving;
   },
 
+  async saveBudget(budget) {
+    this.budget = (await call('PUT', '/api/settings', { budget })).budget;
+    if (this.data) this.data = { ...this.data }; // a new object: the page draws again only for new data
+    this._emit();
+  },
+
   // Past prices of a metal for the rebuilt days: { metal: { 'YYYY-MM-DD': price } }. Asked for once
   // a session per metal and span; until they come the line uses the purchase days' prices.
   past: {},
@@ -839,7 +842,7 @@ export const finance = {
     if (this._pastAsked.has(key)) return;
     this._pastAsked.add(key);
     try {
-      const got = await call('GET', `/api/spot/past?metal=${encodeURIComponent(metal)}&from=${from}&to=${to}`);
+      const got = await call('GET', `/api/spot/past?metal=${encodeURIComponent(metal)}&from=${from}&to=${to}`, undefined, { wait: 180_000 });
       this.past[metal] = { ...this.past[metal], ...got.prices };
       this._emit();
     } catch { /* the line keeps the purchase days' prices */ }

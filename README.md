@@ -7,7 +7,7 @@ price. Everything is stored in a folder on your machine; nothing is sent to anyo
 two free price sources.
 
 Views: **Net worth** (with a history line, rebuilt back to two years from your records, and your
-savings rates), **Spending** by category, **Investments** (retirement and the rest), **Debts**, **Subscriptions**,
+savings rates), **Spending** by category, with a budget for your card's current cycle, **Investments** (retirement and the rest), **Debts**, **Subscriptions**,
 **Gold** and **Purchases** (your metals), and **Accounts** (connections and exports).
 
 No install step and no dependencies: one Node.js server and plain web pages.
@@ -15,9 +15,9 @@ No install step and no dependencies: one Node.js server and plain web pages.
 ![Net worth: the total, a year of history and the split into cash, investments, gold and debts](docs/screenshots/networth.png)
 
 <details>
-<summary>More screenshots (Plaid's Sandbox test bank and made-up purchases)</summary>
+<summary>More screenshots (Plaid's Sandbox test bank and made-up data)</summary>
 
-![Spending by category for the month, with a searchable list of transactions](docs/screenshots/spending.png)
+![Spending: what is left to spend this card cycle, then the month by category with a searchable list](docs/screenshots/spending.png)
 ![Investments: holdings with cost basis and gain, split into retirement and the rest](docs/screenshots/investments.png)
 ![Subscriptions and bills on a five-week calendar](docs/screenshots/subscriptions.png)
 ![Gold: melt value, what was paid, and gain against the spot price on each purchase day](docs/screenshots/gold.png)
@@ -132,14 +132,41 @@ Everything is in `data/` (git ignores it):
 | Path | Holds |
 |---|---|
 | `data/plaid-sandbox/`, `data/plaid-production/` | What Plaid sent: accounts, transactions, holdings, debts, the net-worth history |
-| `data/stack.json` | Your metals; `data/backups/` keeps a copy from before each day's first change |
+| `data/stack.json` | Your metals |
 | `data/subscriptions.json` | Your subscriptions and bills |
 | `data/income.json` | Your pre-tax income, 401(k) percent and where your pay goes, if you type them in |
-| `data/settings.json` | Palette, theme and motion choices, and the order of your accounts |
+| `data/settings.json` | Palette, theme and motion choices, the order of your accounts, and which accounts your budget uses |
+| `data/backups/` | Copies by day (see below) |
 | `data/spot-cache.json`, `data/spot-history.json` | Prices already looked up |
 
 **Accounts → Export** downloads transactions, holdings, accounts, debts or net-worth history as CSV
 or JSON. Disconnecting an institution deletes its data from the app, so export first if you want it.
+
+### Daily copies, and putting one back
+
+The first time you use the app each day, it copies your bank connections, net-worth history,
+subscriptions and income into `data/backups/`, readable by your user only. It keeps the newest 30 of
+each. An empty or damaged file never makes a copy. Your metals are copied before each day's first change.
+
+To put one back, quit the app, then list the copies by name and day:
+
+```bash
+node tools/restore.mjs
+```
+
+and name the one you want:
+
+```bash
+node tools/restore.mjs subscriptions 2026-12-27
+```
+
+The file it replaces is kept beside it, renamed. The copies are on the same disk as the rest: they help
+with a damaged file or a mistake, not with a lost or broken computer. A copied bank connection works only
+with the key on this computer, and not once that bank was disconnected.
+
+If a file is damaged, the app sets it aside as `<name>.damaged-<time>` and starts without it where it
+can. For your bank connections, metals, subscriptions and income it says so and leaves the file alone,
+so you can put a copy back.
 
 ## Using this responsibly
 
@@ -180,6 +207,11 @@ You are the Plaid developer for your own copy, so Plaid's
   spending by cardholder.
   Groceries and Fitness are pulled out of Plaid's wider categories, and a charge of something on your
   Subscriptions page is labelled Subscription or Bill.
+- **Budget** (Spending → Set it up): choose the account that pays your cards and your main card. What
+  is left = that account's balance − what you owe on your cards − subscriptions still to come before the
+  main card's next statement. The bar shows the part you can spend freely; subscriptions are set aside
+  in a box of their own. The next statement is taken to close on the same day of the month as the last.
+  A card you pay from another account can have a second budget.
 - **Savings rates** (Net worth) come from where your pay goes, not from what you spend. You type in your
   pre-tax income (hidden until you press Show) and 401(k) percent, and under Edit say what percent of
   your take-home pay goes to each account and whether it is saved or pays your cards. The app finds your
@@ -226,10 +258,32 @@ palette's contrast.
 | `plaid.mjs` | Everything that talks to Plaid, and the `/api/plaid/*` and `/api/finance*` routes |
 | `subscriptions.mjs` | The subscriptions API |
 | `income.mjs` | The pre-tax income and pay split API |
-| `shared/` | The maths, shared by server and pages (`core.js` metals, `finance.js` money, `paychecks.js` and `income.js` savings rates, `subscriptions.js`) |
+| `files.mjs` | How files in `data/` are written, read and copied each day |
+| `shared/` | The maths, shared by server and pages (`core.js` metals, `finance.js` money, `budget.js` the budget, `paychecks.js` and `income.js` savings rates, `subscriptions.js`) |
 | `ui/wada/` | The app's pages: they only draw |
 | `ui/connect/` | The page that opens Plaid's window |
-| `tools/` | The Dock app builder, the palette checker, a command-line backup importer |
+| `tools/` | The Dock app builder, the palette checker, a command-line backup importer, putting back a daily copy |
+| `tests/` | The automatic tests |
+
+## Tests
+
+```bash
+node --test
+```
+
+They use made-up data in temporary folders. They read neither `data/` nor your keys, and nothing
+reaches Plaid. Run them after changing the code.
+
+## Updating
+
+Quit the app, then:
+
+```bash
+git pull
+```
+
+and start it again. `data/` and `.env` are not touched. If `tools/` changed and you use the Dock app, run
+`tools/build-app.sh` again.
 
 ## License
 

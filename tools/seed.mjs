@@ -12,6 +12,7 @@ if (!file) {
 }
 const port = process.env.PORT || 7979;
 const items = parseBackup(JSON.parse(await fs.readFile(file, 'utf8')));
+if (items.undated.length) console.log(`${items.undated.length} without a date that can be read: dated today.`);
 const res = await fetch(`http://127.0.0.1:${port}/api/import`, {
   method: 'POST',
   headers: { 'content-type': 'application/json' },

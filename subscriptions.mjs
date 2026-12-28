@@ -10,31 +10,22 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { CADENCES, KINDS, subscriptionRows, subscriptionColumns } from './shared/subscriptions.js';
 import { toCsv } from './shared/finance.js';
-
-const ISO_DAY = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+import { realDay } from './shared/common.js';
+import { readJsonFile, writeSafely, inTurn } from './files.mjs';
 
 export function createSubscriptions({ dataDir, fail, localDay }) {
   const file = path.join(dataDir, 'subscriptions.json');
   // each change reads, edits and writes the file before the next one starts
-  let queue = Promise.resolve();
-  const serial = (fn) => { const run = queue.catch(() => {}).then(fn); queue = run; return run; };
+  const serial = inTurn();
 
   async function read() {
-    try {
-      const data = JSON.parse(await fsp.readFile(file, 'utf8'));
-      return { list: Array.isArray(data.list) ? data.list : [], updatedAt: data.updatedAt || null };
-    } catch (err) {
-      if (err.code === 'ENOENT') return { list: [], updatedAt: null };
-      throw err;
-    }
+    const data = (await readJsonFile(file, 'subscriptions')) || {};
+    return { list: Array.isArray(data.list) ? data.list : [], updatedAt: data.updatedAt || null };
   }
 
-  // through a temp file, readable by the owner only
   async function write(data) {
     await fsp.mkdir(dataDir, { recursive: true });
-    const tmp = `${file}.${process.pid}.tmp`;
-    await fsp.writeFile(tmp, JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), list: data.list }, null, 2), { mode: 0o600 });
-    await fsp.rename(tmp, file);
+    await writeSafely(file, JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), list: data.list }, null, 2));
   }
 
   // What may be stored: anything else is dropped, anything wrong is refused with a reason.
@@ -47,8 +38,7 @@ export function createSubscriptions({ dataDir, fail, localDay }) {
     const cadence = String(b.cadence ?? old.cadence ?? 'monthly');
     if (!Object.hasOwn(CADENCES, cadence)) throw fail(400, `How often must be one of ${Object.keys(CADENCES).join(', ')}.`);
     const next = String(b.next ?? old.next ?? '');
-    const [y, m, d] = next.split('-').map(Number);
-    if (!ISO_DAY.test(next) || new Date(y, m - 1, d).getDate() !== d) throw fail(400, 'The next charge must be a date.');
+    if (!realDay(next)) throw fail(400, 'The next charge must be a date.');
     const kind = String(b.kind ?? old.kind ?? 'subscription');
     if (!Object.hasOwn(KINDS, kind)) throw fail(400, 'It must be a subscription or a bill.');
     const note = String(b.note ?? old.note ?? '').trim().slice(0, 200);

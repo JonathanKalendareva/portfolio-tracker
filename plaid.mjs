@@ -25,6 +25,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { snapshotOf, parkedCash, exportTable, toCsv, EXPORTS, kindOf } from './shared/finance.js';
+import { readJsonFile, writeSafely, inTurn, setAside, newestCopy, isRecord } from './files.mjs';
 
 const run = promisify(execFile);
 const PLAID_VERSION = '2020-09-14';
@@ -56,38 +57,56 @@ export function createPlaid({ dataDir, fail, localDay, goldMelt }) {
 
   const FILES = { items: { list: [], created: 0, keySource: null }, accounts: {}, transactions: {}, holdings: {}, liabilities: {}, networth: {}, events: [] };
   const NAMES = { items: 'items.json', accounts: 'accounts.json', transactions: 'transactions.json', holdings: 'holdings.json', liabilities: 'liabilities.json', networth: 'networth.json', events: 'link-events.json' };
-  let db = null;
+  let db = null, opening = null;
+  let lostAccounts = false; // the accounts file was damaged: they are being read again
 
-  async function open() {
-    if (db) return db;
+  // Requests that come while the files are being read wait for the same reading.
+  function open() {
+    opening ||= readAll().catch((err) => { opening = null; throw err; });
+    return opening;
+  }
+
+  // The connections cannot be had again, so a damaged items.json stops here and is left as it is. Any
+  // other damaged file is set aside: the net-worth history goes on from its newest daily copy, and
+  // what came from the banks is read again at the next refresh.
+  async function readAll() {
     const out = {};
+    let lost = false;
     for (const [k, fallback] of Object.entries(FILES)) {
+      const file = path.join(dir, NAMES[k]);
+      const fits = k === 'items' ? (x) => isRecord(x) && Array.isArray(x.list) : k === 'events' ? Array.isArray : isRecord;
       try {
-        out[k] = JSON.parse(await fsp.readFile(path.join(dir, NAMES[k]), 'utf8'));
+        out[k] = await readJsonFile(file, k === 'items' ? 'bank connections' : NAMES[k], fits);
       } catch (err) {
-        if (err.code !== 'ENOENT') throw err;
-        out[k] = structuredClone(fallback);
+        if (err.code !== 'DAMAGED' || k === 'items') throw err;
+        const aside = path.basename(await setAside(file));
+        const copy = k === 'networth' ? await newestCopy(dataDir, `networth-${env}`) : null;
+        out[k] = copy?.data;
+        if (k === 'accounts') lostAccounts = true;
+        if (!['networth', 'events'].includes(k)) lost = true;
+        console.log(`${NAMES[k]} was damaged and is kept as ${aside}. ${copy ? `The copy of ${copy.day} is used.` : k === 'events' || k === 'networth' ? 'It starts again empty.' : 'It is read again from Plaid.'}`);
       }
+      out[k] ??= structuredClone(fallback);
     }
+    if (lost) for (const it of out.items.list) it.lastTried = null; // due at the next refresh
     db = out;
     return db;
   }
 
-  // temp file then rename, readable by this user only. Writes of one file run one after another:
-  // Link sends its events in a burst when it closes, and two writers sharing the temp file lose one.
-  const writing = new Map();
+  // Writes of one file run one after another: Link sends its events in a burst when it closes.
+  // stamp names the figures as they are: a page that has the newest is not sent them again.
+  const writing = new Map(), born = Date.now().toString(36);
+  let writes = 0;
+  const stamp = () => `${born}-${writes}`;
   async function writeOne(k) {
     await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
-    const file = path.join(dir, NAMES[k]);
-    const tmp = `${file}.tmp`;
-    await fsp.writeFile(tmp, JSON.stringify(db[k], null, k === 'transactions' ? 0 : 2), { mode: 0o600 });
-    await fsp.rename(tmp, file);
+    await writeSafely(path.join(dir, NAMES[k]), JSON.stringify(db[k], null, k === 'transactions' ? 0 : 2));
   }
   function save(...keys) {
+    if (keys.some((k) => k !== 'events')) writes++;
     return Promise.all(keys.map((k) => {
-      const next = (writing.get(k) || Promise.resolve()).catch(() => {}).then(() => writeOne(k));
-      writing.set(k, next);
-      return next;
+      if (!writing.has(k)) writing.set(k, inTurn());
+      return writing.get(k)(() => writeOne(k));
     }));
   }
 
@@ -400,6 +419,9 @@ export function createPlaid({ dataDir, fail, localDay, goldMelt }) {
   async function snapshot({ ok = 0, failed = 0, rewrite = false } = {}) {
     const accounts = allAccounts();
     if (!accounts.length) return;
+    // after a damaged accounts file: no figure for the day until every bank has been read again
+    if (lostAccounts && itemsOf().some((it) => !it.gone && !db.accounts[it.itemId])) return;
+    lostAccounts = false;
     const day = localDay();
     const rows = Object.keys(db.networth).filter((d) => d <= day).sort();
     const last = rows.length ? rows[rows.length - 1] : null;
@@ -421,16 +443,20 @@ export function createPlaid({ dataDir, fail, localDay, goldMelt }) {
   }
   const sinceTried = (it) => Date.now() - Date.parse(it.lastTried || 0);
 
-  async function refresh({ force = false, itemId = null } = {}) {
+  // One connection, right after its sign-in or its accounts were changed in Link: always read, however
+  // recent the last try, since that one was of the old sign-in. Answers whether it was read.
+  async function readNow(itemId) {
     await open();
-    if (!configured) return state();
-    if (itemId) {
-      const item = findItem(itemId);
-      if (sinceTried(item) < FORCE_GAP_MS) return state(); // at most once a minute, like the Refresh button
-      const outcome = await serial(itemId, () => refreshItem(item));
-      await snapshot({ ok: outcome === 'ok' ? 1 : 0, failed: outcome === 'ok' ? 0 : 1 });
-      return state();
-    }
+    if (!configured) return false;
+    const item = findItem(itemId);
+    const ok = (await serial(itemId, () => refreshItem(item))) === 'ok';
+    await snapshot({ ok: ok ? 1 : 0, failed: ok ? 0 : 1 });
+    return ok;
+  }
+
+  async function refresh({ force = false } = {}) {
+    await open();
+    if (!configured) return;
     refreshing ||= (async () => {
       let ok = 0, failed = 0;
       for (const it of itemsOf()) {
@@ -444,15 +470,16 @@ export function createPlaid({ dataDir, fail, localDay, goldMelt }) {
       await snapshot({ ok, failed });
     })().finally(() => { refreshing = null; });
     await refreshing;
-    return state();
   }
 
   function allAccounts() {
     return itemsOf().flatMap((it) => (db.accounts[it.itemId]?.list || []).map((a) => ({ ...a, itemId: it.itemId, institutionName: it.institutionName })));
   }
 
-  // Everything the pages may see: no token, no secret.
-  function state() {
+  // Everything the pages may see: no token, no secret. Details of a transaction that no page uses are
+  // left out, to load faster; full (the export of everything) has them.
+  const forPage = ({ website, payment_channel, counterparties, unofficial_currency_code: other, ...t }) => (other ? { ...t, unofficial_currency_code: other } : t);
+  function state({ full = false } = {}) {
     const accounts = allAccounts();
     const known = new Set(accounts.map((a) => a.account_id));
     const liabilities = { credit: [], student: [], mortgage: [] };
@@ -468,12 +495,12 @@ export function createPlaid({ dataDir, fail, localDay, goldMelt }) {
       }
     }
     return {
+      stamp: stamp(),
       configured,
       why,
       env: host ? env : null,
       limit: ITEM_LIMIT,
       created: db.items.created,
-      refreshing: Boolean(refreshing),
       items: itemsOf().map((it) => ({
         itemId: it.itemId, institutionId: it.institutionId, institutionName: it.institutionName, logo: it.logo || null, color: it.color || null, url: it.url || null,
         createdAt: it.createdAt, lastRefresh: it.lastRefresh || null, lastTried: it.lastTried || null, error: it.error || null, gone: Boolean(it.gone),
@@ -482,7 +509,7 @@ export function createPlaid({ dataDir, fail, localDay, goldMelt }) {
         accounts: (db.accounts[it.itemId]?.list || []).length,
       })),
       accounts,
-      transactions: itemsOf().flatMap((it) => Object.values(db.transactions[it.itemId]?.byId || {}).filter((t) => known.has(t.account_id)).map((t) => ({ ...t, itemId: it.itemId }))),
+      transactions: itemsOf().flatMap((it) => Object.values(db.transactions[it.itemId]?.byId || {}).filter((t) => known.has(t.account_id)).map((t) => ({ ...(full ? t : forPage(t)), itemId: it.itemId }))),
       holdings,
       securities,
       liabilities,
@@ -652,16 +679,20 @@ export function createPlaid({ dataDir, fail, localDay, goldMelt }) {
       if (!name && req.method === 'GET') return send(res, 200, state());
       if (name === 'refresh' && req.method === 'POST') {
         const b = await readJson(req);
-        const data = await refresh({ force: b?.force === true, itemId: typeof b?.itemId === 'string' ? b.itemId : null });
-        // brief: the connect page's ask, answered without the accounts' figures
-        return send(res, 200, b?.brief === true ? status() : data);
+        if (typeof b?.itemId === 'string') {
+          const read = await readNow(b.itemId);
+          // brief: the connect page's ask, answered without the accounts' figures
+          return send(res, 200, b.brief === true ? { ...status(), read } : state());
+        }
+        await refresh({ force: b?.force === true });
+        return send(res, 200, b?.have && b.have === stamp() ? { same: true } : state());
       }
       if (name === 'export' && req.method === 'GET') {
         const what = url.searchParams.get('what') || 'all';
         const format = url.searchParams.get('format') === 'json' ? 'json' : 'csv';
         const day = localDay();
         if (what !== 'all' && !EXPORTS.includes(what)) throw fail(400, `what must be one of ${EXPORTS.join(', ')} or all`);
-        const data = state();
+        const { stamp: _, ...data } = state({ full: true });
         if (what === 'all' || format === 'json') {
           const body = what === 'all' ? { app: 'gold-stack', env: data.env, exportedAt: new Date().toISOString(), ...data } : { app: 'gold-stack', what, exportedAt: new Date().toISOString(), rows: exportTable(what, data).rows };
           return send(res, 200, JSON.stringify(body, null, 2), { 'content-disposition': `attachment; filename="portfolio-tracker-${what}-${day}.json"` });
@@ -691,5 +722,5 @@ export function createPlaid({ dataDir, fail, localDay, goldMelt }) {
     throw fail(404, 'not found');
   }
 
-  return { handle, refresh, busy: () => Boolean(refreshing) || queues.size > 0 || exchanging > 0, configured, env };
+  return { handle, busy: () => Boolean(refreshing) || queues.size > 0 || exchanging > 0 };
 }

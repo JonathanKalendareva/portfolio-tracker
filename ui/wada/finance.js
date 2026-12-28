@@ -3,15 +3,17 @@
 // helpers they share with the gold views.
 import { subscriptions, subscriptionRows, subscriptionCharges, chargesBetween, CADENCES, KINDS as SUB_KINDS } from '/shared/subscriptions.js';
 import { income, preTaxRate, BASES } from '/shared/income.js';
-import { paychecksOf, payLevel, guessSplit, savingsRates, takesPay, addsUp, payChange } from '/shared/paychecks.js';
+import { budgetsOf, busiestCard, fitsStatement } from '/shared/budget.js';
+import { paychecksOf, payNow, cardPayer, payLevel, guessSplit, savingsRates, takesPay, addsUp, payChange } from '/shared/paychecks.js';
 import { finance, byOrder, netWorth, parkedCash, CASH_TICKERS, spending, monthsOf, holdingRows, holdingsByAccount, liabilityRows, KINDS, kindOf, categoryName, categoryOf, categoryLine, subtypeName, payee, signedAmount, isTransfer, isIncome, isOtherIn, isRetirement, rebuildHistory, metalPrices, movesNear, accountLabel, hasMaskInName, cardholders, holderLabel, splitAccounts, holderOf } from '/shared/finance.js';
 import { fmt, today, METAL_KEYS } from '/shared/core.js';
+import { niceStep, localDay } from '/shared/common.js';
 
 const CONNECT = '/ui/connect/';
 const SHOW_STEP = 100; // transactions listed at a time
 
 export function financeViews({ $, esc, pl, plural, store, toast }) {
-  const fui = { month: null, category: null, query: '', shown: SHOW_STEP, asking: null, editingSub: null, range: '1Y', nwDay: null, who: null, disconnecting: new Set(), notice: '', drag: null, showIncome: false };
+  const fui = { month: null, category: null, pick: null, query: '', shown: SHOW_STEP, asking: null, editingSub: null, range: '1Y', nwDay: null, who: null, disconnecting: new Set(), notice: '', drag: null, showIncome: false };
   const d = () => finance.data;
   // a bank logo the browser cannot draw becomes the letter tile (no inline handlers: the page's CSP)
   document.addEventListener('error', (e) => {
@@ -47,11 +49,23 @@ export function financeViews({ $, esc, pl, plural, store, toast }) {
 
   // ---------------------------------------------------------------- shared states
 
+  const AGAIN = '<div class="btns"><button class="btn solid" type="button" data-reload>Try again</button></div>';
+  // A view that fails while it is drawn says so in its place, rather than leaving what stood there
+  // before ("Reading your accounts…", for one). Net worth then shows the last figure kept.
+  const guarded = (draw, more = () => '') => (el) => {
+    try { draw(el); } catch (err) {
+      console.error(err);
+      el.innerHTML = `<div class="card empty" style="margin-top:40px"><h2>This page could not be shown</h2>
+        ${more()}<p>Something in the app went wrong: ${esc(err.message)}. What you have saved was not changed.</p>${AGAIN}</div>`;
+    }
+  };
+  const lastKept = () => { const p = d()?.networth?.at(-1); return p ? `<p>Your last saved net worth was <b>${fmt.usd(p.net)}</b>, on ${esc(fmt.date(p.date))}.</p>` : ''; };
+
   // What to show instead of a view while there is nothing to show: true when it drew that.
   function gate(el, need) {
     const data = d();
     if (!finance.loaded) { el.innerHTML = '<p class="muted" style="padding:40px 0">Reading your accounts…</p>'; return true; }
-    if (!data) { el.innerHTML = `<div class="card empty" style="margin-top:40px"><h2>The accounts could not be read</h2><p>${esc(finance.error || 'The server did not answer.')}</p></div>`; return true; }
+    if (!data) { el.innerHTML = `<div class="card empty" style="margin-top:40px"><h2>The accounts could not be read</h2><p>${esc(finance.error || 'The app’s server did not answer.')}</p>${AGAIN}</div>`; return true; }
     if (!data.configured) {
       el.innerHTML = `<div class="card empty" style="margin-top:40px"><h2>Plaid is not set up yet</h2><p>${esc(data.why || '').replace(/`([^`]+)`/g, '<code>$1</code>')}</p><p class="muted">The steps are in README.md, under "Set up Plaid".</p></div>`;
       return true;
@@ -67,7 +81,6 @@ export function financeViews({ $, esc, pl, plural, store, toast }) {
 
   // ---------------------------------------------------------------- net worth
 
-  const niceStep = (x) => { const p = 10 ** Math.floor(Math.log10(x)); const f = x / p; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p; };
   const short = (v, step) => shortMoney(v, step);
   const scaleOf = (lo, hi, n = 3) => {
     if (hi - lo < 1) { const m = Math.max(Math.abs(hi) * 0.05, 100); lo -= m; hi += m; }
@@ -519,6 +532,141 @@ export function financeViews({ $, esc, pl, plural, store, toast }) {
     }
   });
 
+  // The budgets of the card cycles (shared/budget.js): the main card's and, when there is one, the
+  // second card's. They are about now: the month and the cardholder picked above do not change them.
+  const dayOf = (s) => fmt.date(s, { month: 'short', day: 'numeric' });
+  // Worked out again only when something it is made from changes, not on every letter typed in the
+  // search. Each of those is a new object when it changes (finance.data, finance.budget, the list).
+  const kept = new Map();
+  function once(name, from, make) {
+    const had = kept.get(name);
+    if (had && had.from.every((x, i) => x === from[i])) return had.value;
+    const value = make();
+    kept.set(name, { from, value });
+    return value;
+  }
+  const budgetId = (b) => (b.extra ? 'budget2' : 'budget');
+  function budgetsNow(data) {
+    const kinds = new Set(data.accounts.map(kindOf));
+    if (!kinds.has('credit') || !kinds.has('cash')) return [];
+    const t = today(), pays = payNow(paychecksOf(data.transactions, data.accounts), { today: t });
+    return budgetsOf(data, finance.budget, { list: subscriptions.list, pays, today: t });
+  }
+  // The subscriptions of the budget picked (its Fixed panel), for the list: { name, ids, upcoming }, or null.
+  function pickedSubs(budgets) {
+    const b = fui.pick && budgets.find((x) => !x.missing && budgetId(x) === fui.pick);
+    if (!b || !hasSubs(b)) return null;
+    return { name: `Subscriptions, ${dayOf(b.cycle.start)} to ${dayOf(b.cycle.end)}${b.extra ? `, ${accountLabel(b.main)}` : ''}`, ids: new Set(b.chargedIds), upcoming: b.upcoming };
+  }
+  const hasSubs = (b) => b.chargedIds.length > 0 || b.upcoming.length > 0;
+  // The money that is not spoken for by subscriptions: what is left of it, one bar, and the pace.
+  function flexible(b) {
+    const { flex, spent, left } = b, over = left < 0;
+    const used = flex > 0 ? Math.max(0, spent / flex) : 1, state = used < 0.5 ? 'ok' : used < 1 ? 'near' : 'full';
+    const weekly = b.days >= 7, pace = weekly ? left / (b.days / 7) : left / b.days, end = dayOf(b.cycle.end);
+    const about = pace >= 1 ? usd0(Math.floor(pace)) : fmt.usd(pace);
+    const amount = over ? `<b>Over by ${usd0(-left)}</b>${flex > 0 ? ` of ${usd0(flex)}` : ''}` : `<b>${usd0(left)} left</b> of ${usd0(flex)}`;
+    return `<div class="flex">
+      <div class="flexhd"><h3>Flexible</h3><p>${amount}</p></div>
+      <div class="meter ${state}" role="meter" aria-label="Flexible money spent" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.min(100, Math.round(used * 100))}" aria-valuetext="${flex > 0 ? `${usd0(spent)} spent of ${usd0(flex)}` : 'All of it spent'}"><i style="width:${Math.min(100, used * 100).toFixed(1)}%"></i></div>
+      <p class="sub">${left > 0 ? `About ${about} a ${weekly ? 'week' : 'day'} from here, until about ${end}` : `Nothing left until the cycle ends, about ${end}`}</p></div>`;
+  }
+  function budgetCard(b) {
+    const id = budgetId(b), title = b.extra ? esc(finance.budget.extra?.name || 'Second budget') : 'Everyday spending', isSet = b.extra || finance.budget.payer;
+    const edit = (words, kind = 'plain') => `<button class="btn ${kind} compact" type="button" data-budget-edit data-focus="${id}-edit"${b.extra ? ` aria-label="Edit ${title}"` : ''}>${words}</button>`;
+    if (b.missing) {
+      const which = b.extra ? 'second card' : 'main card', from = b.extra ? 'second funding account' : 'funding account';
+      const why = { payer: isSet ? `Your ${from} is no longer connected.` : 'See what is left to spend before your main card’s next statement, with your subscriptions already set aside.', card: `Your ${which} is no longer connected.`, day: `The bank did not send your ${which}’s statement date.`, balance: `The bank sent no US dollar balance for your ${from}.` }[b.missing];
+      return `<section class="card budget" id="${id}" aria-labelledby="${id}-h"><div class="hd"><h2 id="${id}-h">${title}</h2></div><div class="payline ask"><p>${why}</p><div class="btns">${edit(isSet ? 'Edit' : 'Set it up', 'solid')}</div></div></section>`;
+    }
+    const note = (words) => (words ? ` <small class="muted">${words}</small>` : '');
+    const row = (name, v, cls = '') => `<tr${cls ? ` class="${cls}"` : ''}><td>${name}</td><td>${v}</td></tr>`;
+    const pay = b.paydays.map((p) => `about ${usd0(p.amount)} around ${dayOf(p.on)}`).join(', ');
+    const warn = [subscriptions.error && !b.extra ? 'Your subscriptions could not be read, so none are set aside.' : '', b.skipped.length ? `Not counted, no US dollar balance from the bank: ${b.skipped.map((a) => accountLabel(a)).join(', ')}.` : ''].filter(Boolean);
+    const bill = (c) => (c.unpaid == null ? 'No statement from the bank' : c.unpaid <= 0 ? 'Statement paid' : `${fmt.usd(c.unpaid)}${c.due ? ` due ${dayOf(c.due)}` : ''}: ${c.covered ? 'covered' : '<b class="flag">short</b>'}`);
+    const fixed = b.charged + b.subs, open = fui.pick === id;
+    return `<section class="card budget" id="${id}" aria-labelledby="${id}-h">
+      <div class="hd"><h2 id="${id}-h">${title}</h2><span>${esc(dayOf(b.cycle.start))} to about ${esc(dayOf(b.cycle.end))} · ${esc(accountLabel(b.main))}</span>${edit('Edit')}</div>
+      ${flexible(b)}
+      ${hasSubs(b) ? `<button class="fixed${open ? ' on' : ''}" type="button" data-fixed="${id}" data-focus="${id}-fixed" aria-pressed="${open}"><span>Fixed: subscriptions<small>${fmt.usd(b.charged)} charged, ${fmt.usd(b.subs)} to come</small></span><b>${fmt.usd(fixed)}</b></button>` : ''}
+      ${warn.map((w) => `<p class="payline">${esc(w)}</p>`).join('')}
+      <details class="table-view how" data-keep="${id}-how"><summary data-focus="${id}-how">Details</summary>
+        ${pay ? `<p class="sub">Paycheck to this account: ${esc(pay)}. Not counted in what is left.</p>` : ''}
+        <h3>${b.extra ? 'Statement' : 'Statements'}</h3>
+        <table><tbody>${b.cards.map((c) => row(`${esc(accountLabel(c.account))}${note([bill(c), c.pending ? `${fmt.usd(c.pending)} pending` : '', c.paid ? `${fmt.usd(c.paid)} payment on its way taken off` : ''].filter(Boolean).join(' · '))}`, `${fmt.usd(c.owed)} <small class="muted">owed</small>`)).join('')}</tbody></table>
+        <h3>How it adds up</h3>
+        <table><tbody>${row(`Balance of ${esc(accountLabel(b.payer))}`, fmt.usd(b.money))}${b.before ? row(b.before > 0 ? 'Card charges from before this cycle' : 'Already paid of this cycle', `${b.before > 0 ? '−' : '+'}${fmt.usd(Math.abs(b.before))}`) : ''}${hasSubs(b) ? row('Subscriptions, charged and to come', `−${fmt.usd(fixed)}`) : ''}${row('Flexible', fmt.usd(b.flex), 'sum')}${row('Spent this cycle, pending included', b.spent < 0 ? `+${fmt.usd(-b.spent)}` : `−${fmt.usd(b.spent)}`)}${row(b.left < 0 ? 'Over by' : 'Left', fmt.usd(Math.abs(b.left)), 'sum')}</tbody></table>
+        <p class="sub">${b.cycle.from === 'bank' ? 'The next statement is taken to close on the same day of the month as the last one, so it can be a day or two off.' : 'The cycle follows the statement day you typed in.'}${b.cards.length > 1 ? ' Your other cards count by what you owe on them, whatever their own dates are.' : ''}</p>
+      </details></section>`;
+  }
+  function openBudget() {
+    const data = d(), t = today(), set = finance.budget, extra = set.extra, has = (id) => data.accounts.some((a) => a.account_id === id);
+    const pick = (id, list, first, none = '') => {
+      const banks = [...new Set(list.map((a) => a.institutionName))], on = list.some((a) => a.account_id === first) ? first : '';
+      $(id).innerHTML = `${none || !on ? `<option value="">${none || 'Choose'}</option>` : ''}${banks.map((nm) => `<optgroup label="${esc(nm || 'Accounts')}">${list.filter((a) => a.institutionName === nm).map((a) => `<option value="${esc(a.account_id)}"${a.account_id === on ? ' selected' : ''}>${esc(accountLabel(a))}</option>`).join('')}</optgroup>`).join('')}`;
+    };
+    const payer = has(set.payer) ? set.payer : income.data?.split?.find((x) => x.role === 'spending')?.accountId || cardPayer(data.transactions, data.accounts, t);
+    const cash = data.accounts.filter((a) => kindOf(a) === 'cash'), credit = data.accounts.filter((a) => kindOf(a) === 'credit');
+    pick('b-payer', cash, payer);
+    pick('b-payer2', cash, extra?.payer, 'None');
+    pick('b-card2', credit, extra?.card, 'None');
+    pick('b-card', credit, has(set.card) ? set.card : busiestCard(data.transactions, data.accounts, t));
+    $('b-day').value = set.day ?? '';
+    $('b-day2').value = extra?.day ?? '';
+    $('b-name2').value = extra?.name ?? '';
+    askDay('');
+    askDay('2');
+    showBudgetErr('');
+    $('budget-dialog').showModal();
+  }
+  const statementOf = (card) => liabilityRows(d().liabilities, d().accounts).cards.find((c) => c.accountId === card)?.statementDate || null;
+  // The statement day is asked for when the bank sends no date for the card. When its last statement
+  // was on the 28th or later it may be of a longer month's 29th, 30th or 31st: asked too, as a choice.
+  function askDay(n) {
+    const card = $(`b-card${n}`).value, on = statementOf(card), late = on && Number(on.slice(8)) >= 28, hint = $(n ? 'b-hint5' : 'b-hint3');
+    $(`b-day${n}-row`).hidden = hint.hidden = !card || (Boolean(on) && !late);
+    if (late && $(`b-day${n}`).value && !fitsStatement(on, Number($(`b-day${n}`).value))) $(`b-day${n}`).value = '';
+    hint.textContent = late ? `Optional. The last statement closed on ${dayOf(on)}. If this card closes on the 29th, 30th or 31st, enter that day, so a shorter month does not move the budget’s dates.` : 'The bank did not send this card’s statement date. It is on any statement.';
+  }
+  function showBudgetErr(text, field) {
+    $('be-form').textContent = text;
+    $('be-form').hidden = !text;
+    for (const id of ['b-payer', 'b-card', 'b-day', 'b-payer2', 'b-card2', 'b-day2']) $(id).setAttribute('aria-invalid', id === field ? 'true' : 'false');
+    if (field) $(field).focus();
+  }
+  for (const n of ['', '2']) $(`b-card${n}`).addEventListener('change', () => { $(`b-day${n}`).value = ''; askDay(n); showBudgetErr(''); });
+  $('budget-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const pair = (n) => {
+      const typed = $(`b-day${n}`).value.trim();
+      return { payer: $(`b-payer${n}`).value, card: $(`b-card${n}`).value, day: /^\d{1,2}$/.test(typed) ? Number(typed) : null };
+    };
+    // what is wrong with the day typed, or '' when it is fine (blank is, when the bank sent a date)
+    const dayErr = (x, n) => {
+      const on = statementOf(x.card);
+      if ($(`b-day${n}-row`).hidden || (on && !$(`b-day${n}`).value.trim())) return '';
+      if (!(x.day >= 1 && x.day <= 31)) return 'Enter the day as a number from 1 to 31.';
+      return on && !fitsStatement(on, x.day) ? `That does not fit the last statement, which closed on ${dayOf(on)}. Leave it blank to use the bank’s date.` : '';
+    };
+    const main = pair(''), extra = pair('2'), both = extra.payer || extra.card;
+    if (!main.payer) return showBudgetErr('Choose the funding account.', 'b-payer');
+    if (!main.card) return showBudgetErr('Choose your main card.', 'b-card');
+    if (dayErr(main, '')) return showBudgetErr(dayErr(main, ''), 'b-day');
+    if (both && !extra.payer) return showBudgetErr('Choose the second funding account, or set the second card to None.', 'b-payer2');
+    if (both && !extra.card) return showBudgetErr('Choose the second card, or set the second funding account to None.', 'b-card2');
+    if (both && extra.payer === main.payer) return showBudgetErr('The second funding account must be a different one from the funding account.', 'b-payer2');
+    if (both && extra.card === main.card) return showBudgetErr('The second card must be a different one from your main card.', 'b-card2');
+    if (both && dayErr(extra, '2')) return showBudgetErr(dayErr(extra, '2'), 'b-day2');
+    $('b-save').disabled = true;
+    try {
+      await finance.saveBudget({ ...main, extra: both ? { ...extra, name: $('b-name2').value.trim() } : null });
+      $('budget-dialog').close();
+      toast('Saved.');
+    } catch (err) {
+      showBudgetErr(`Could not save: ${err.message}`);
+    } finally { $('b-save').disabled = false; }
+  });
+
   function drawSpending(el) {
     if (gate(el, true)) return;
     const data = d();
@@ -553,14 +701,20 @@ export function financeViews({ $, esc, pl, plural, store, toast }) {
     const counted = (t) => ['cash', 'credit'].includes(kindAt(t));
     const spends = (t) => counted(t) && !isTransfer(t, kindAt(t)) && !isIncome(t) && !isOtherIn(t, kindAt(t));
     // the rows that are charges of something on the Subscriptions page, labelled Subscription or Bill
-    const charges = subscriptionCharges(subscriptions.list, data.transactions.filter(spends));
+    const charges = once('charges', [data, subscriptions.list], () => subscriptionCharges(subscriptions.list, data.transactions.filter(spends)));
     const subLabel = (t) => (charges.has(t.transaction_id) ? SUB_KINDS[charges.get(t.transaction_id).kind] || SUB_KINDS.subscription : '');
-    const list = txs
+    // a budget's subscriptions picked: its charges in the cycle's dates, whatever month is chosen above
+    const budgets = once('budgets', [data, subscriptions.list, finance.budget, today()], () => budgetsNow(data));
+    const picked = pickedSubs(budgets);
+    if (!picked) fui.pick = null;
+    const list = (picked ? data.transactions.filter((t) => picked.ids.has(t.transaction_id)) : txs
       .filter((t) => String(t.date).startsWith(fui.month))
-      .filter((t) => !fui.category || (categoryOf(t) === fui.category && spends(t)))
+      .filter((t) => !fui.category || (categoryOf(t) === fui.category && spends(t))))
       .filter((t) => !q || amountHit(t) || [payee(t), t.name, t.original_description, categoryLine(t), subLabel(t), acct.get(t.account_id)?.name, acct.get(t.account_id)?.institutionName, holderLabel(holderOf(t, split)), String(Math.abs(t.amount))].some((v) => String(v || '').toLowerCase().includes(q)))
       .sort((a, b) => String(b.date).localeCompare(String(a.date)) || String(b.datetime || '').localeCompare(String(a.datetime || '')));
-    const rows = list.slice(0, fui.shown).map((t) => {
+    // with the charges still to come first
+    const toCome = (picked?.upcoming || []).filter((x) => !q || amountHit(x) || x.name.toLowerCase().includes(q));
+    const rows = toCome.map((x) => `<tr><td>${dayOf(x.on)}<small>to come</small></td><td class="nm"><b>${esc(x.name)}</b> <span class="badge">${esc(SUB_KINDS[x.kind] || SUB_KINDS.subscription)}</span><small>${x.late ? 'Due, not seen on a card yet' : 'Set aside, not charged yet'}</small></td><td class="num">${fmt.usdSigned(-x.amount)}</td></tr>`).join('') + list.slice(0, fui.shown).map((t) => {
       const a = acct.get(t.account_id);
       const tag = isTransfer(t, kindAt(t)) ? 'transfer, not counted' : isIncome(t) ? 'income' : !counted(t) ? 'not counted' : isOtherIn(t, kindAt(t)) ? 'money in, not counted' : '';
       // Plaid's own confidence: a guess it is unsure of says so (TXN-006)
@@ -571,12 +725,13 @@ export function financeViews({ $, esc, pl, plural, store, toast }) {
         <td class="num">${fmt.usdSigned(signedAmount(t))}</td></tr>`;
     }).join('');
     const busy = importing();
-    const catName = fui.category ? categoryName(fui.category) : '';
+    const catName = picked ? picked.name : fui.category ? categoryName(fui.category) : '';
 
     if (!el.querySelector('#spend-search')) {
       el.innerHTML = `<div class="pagehd"><h1>Spending</h1><span class="meta" id="spend-meta"></span>
           <div class="tools"><div class="choice small" role="group" aria-label="Month" id="spend-months"></div><span id="spend-earlier"></span><span id="spend-who"></span></div></div>
         <div id="spend-top"></div>
+        <div id="spend-budget"></div>
         <div class="grid">
           <section class="card"><div class="hd"><h2>By category</h2><span>Click one to list it</span></div><div class="bd rank cats" id="spend-cats"></div></section>
           <section class="card"><div class="hd"><h2>Transactions</h2><span id="spend-count"></span></div><div class="bd">
@@ -595,7 +750,7 @@ export function financeViews({ $, esc, pl, plural, store, toast }) {
         <option value=""${onEarlier ? '' : ' selected'}>Earlier</option>${earlier.map((m) => `<option value="${esc(m)}"${m === fui.month ? ' selected' : ''}>${esc(monthName(m))}</option>`).join('')}</select></span>` : '';
     if (earlier.length) $('spend-earlier-pick').onchange = (e) => {
       if (!e.target.value) return;
-      fui.month = e.target.value; fui.category = null; fui.shown = SHOW_STEP;
+      fui.month = e.target.value; fui.category = null; fui.pick = null; fui.shown = SHOW_STEP;
       drawSpending(el);
       $('spend-earlier-pick')?.focus();
     };
@@ -603,7 +758,7 @@ export function financeViews({ $, esc, pl, plural, store, toast }) {
         <option value="*"${fui.who == null ? ' selected' : ''}>Everyone</option>${names.map((nm) => `<option value="${esc(nm)}"${fui.who === nm ? ' selected' : ''}>${esc(holderLabel(nm))}</option>`).join('')}
         <option value=""${fui.who === '' ? ' selected' : ''}>No cardholder name</option></select></span>` : '';
     if (names.length) $('spend-who-pick').onchange = (e) => {
-      fui.who = e.target.value === '*' ? null : e.target.value; fui.category = null; fui.shown = SHOW_STEP;
+      fui.who = e.target.value === '*' ? null : e.target.value; fui.category = null; fui.pick = null; fui.shown = SHOW_STEP;
       drawSpending(el);
       $('spend-who-pick')?.focus();
     };
@@ -613,11 +768,12 @@ export function financeViews({ $, esc, pl, plural, store, toast }) {
         <p class="delta"><span class="muted">${esc([`${plural(s.count, 'transaction')}`, s.income ? `${usd0(s.income)} income` : '', s.otherIn > 0 ? `${usd0(s.otherIn)} other money in` : '', diff == null ? '' : `${usd0(Math.abs(diff))} ${diff >= 0 ? 'more' : 'less'} than ${monthName(prevMonth, false)}`].filter(Boolean).join(' · '))}</span></p>
         ${updatedLine()}
       </div></section>`;
+    $('spend-budget').innerHTML = budgets.map(budgetCard).join('');
     $('spend-cats').innerHTML = cats || '<p class="sub">No spending this month.</p>';
-    $('spend-filter').hidden = !fui.category;
-    $('spend-filter').innerHTML = fui.category ? `<span class="muted">Showing only</span><button class="chip" type="button" data-cat-clear data-focus="cat-clear" aria-label="${esc(catName)}: show everything again">${esc(catName)}<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M3.5 3.5l7 7M10.5 3.5l-7 7"/></svg></button>` : '';
-    $('spend-count').textContent = `${plural(list.length, 'transaction')} · transfers and card payments are listed, not counted`;
-    $('spend-list').innerHTML = list.length
+    $('spend-filter').hidden = !catName;
+    $('spend-filter').innerHTML = catName ? `<span class="muted">Showing only</span><button class="chip" type="button" data-cat-clear data-focus="cat-clear" aria-label="${esc(catName)}: show everything again">${esc(catName)}<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M3.5 3.5l7 7M10.5 3.5l-7 7"/></svg></button>` : '';
+    $('spend-count').textContent = picked ? `${plural(list.length, 'charge')} this cycle, ${fmt.num(toCome.length)} to come` : `${plural(list.length, 'transaction')} · transfers and card payments are listed, not counted`;
+    $('spend-list').innerHTML = list.length || toCome.length
       ? `<table class="tx"><thead><tr><th>Date</th><th>Payee</th><th>Amount</th></tr></thead><tbody>${rows}</tbody></table>${list.length > fui.shown ? `<button class="btn plain more-btn" type="button" data-more data-focus="more">Show ${fmt.num(Math.min(SHOW_STEP, list.length - fui.shown))} more</button>` : ''}`
       : `<p class="sub" style="padding:12px 0">${q ? `Nothing matches “${esc(fui.query.trim())}”.` : 'Nothing here.'}</p>`;
     freshness();
@@ -731,7 +887,7 @@ export function financeViews({ $, esc, pl, plural, store, toast }) {
   // ---------------------------------------------------------------- subscriptions and bills
 
   // The calendar, the shares and the year ahead. Subscriptions wear --m1, bills --m2 and a dashed edge.
-  const isoOf = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const isoOf = localDay;
   const dateOf = (iso) => { const [y, m, d] = iso.split('-').map(Number); return new Date(y, m - 1, d); };
   const EVERY = { weekly: 'a week', monthly: 'a month', quarterly: 'every 3 months', yearly: 'a year' };
   const chargesIn = (list, from, to) => list.flatMap((x) => chargesBetween(x.next, x.cadence, from, to).map((on) => ({ ...x, on })))
@@ -1102,18 +1258,30 @@ export function financeViews({ $, esc, pl, plural, store, toast }) {
   function click(e, render) {
     const on = (sel) => e.target.closest(sel);
     let b;
-    if ((b = on('[data-month]'))) { fui.month = b.dataset.month; fui.category = null; fui.shown = SHOW_STEP; render(); return true; }
-    if ((b = on('[data-cat]'))) { fui.category = fui.category === b.dataset.cat ? null : b.dataset.cat; fui.shown = SHOW_STEP; render(); return true; }
-    if (on('[data-cat-clear]')) { fui.category = null; render(); $('spend-search')?.focus(); return true; }
+    if ((b = on('[data-month]'))) { fui.month = b.dataset.month; fui.category = null; fui.pick = null; fui.shown = SHOW_STEP; render(); return true; }
+    if ((b = on('[data-fixed]'))) {
+      const again = fui.pick === b.dataset.fixed;
+      // the budget is of every cardholder, so the list is too
+      Object.assign(fui, { pick: again ? null : b.dataset.fixed, category: null, who: again ? fui.who : null, shown: SHOW_STEP });
+      render();
+      const card = $('spend-list').closest('.card');
+      if (!again && card.getBoundingClientRect().top > innerHeight * 0.6) card.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+      return true;
+    }
+    if ((b = on('[data-cat]'))) { fui.pick = null; fui.category = fui.category === b.dataset.cat ? null : b.dataset.cat; fui.shown = SHOW_STEP; render(); return true; }
+    if (on('[data-cat-clear]')) { fui.category = null; fui.pick = null; render(); $('spend-search')?.focus(); return true; }
     if (on('[data-income-show]')) { fui.showIncome = !fui.showIncome; render(); return true; }
     if (on('[data-income-scale]') || on('[data-income-keep]')) {
       const c = on('[data-income-keep]') ? 1 : paySplit().change;
       if (c) answerPay(c);
       return true;
     }
+    if (on('[data-budget-edit]')) { openBudget(); return true; }
+    if (on('[data-act="budget-cancel"]')) { $('budget-dialog').close(); return true; }
     if (on('[data-income-edit]')) { openIncome(); return true; }
     if (on('[data-act="income-cancel"]')) { $('income-dialog').close(); return true; }
     if (on('[data-more]')) { fui.shown += SHOW_STEP; render(); return true; }
+    if (on('[data-reload]')) { location.reload(); return true; }
     if (on('[data-fin-refresh]')) { finance.refresh(true); return true; }
     if ((b = on('[data-disconnect]'))) {
       const it = d().items.find((x) => x.itemId === b.dataset.disconnect);
@@ -1167,7 +1335,7 @@ export function financeViews({ $, esc, pl, plural, store, toast }) {
     return false;
   }
 
-  return { drawNetWorth, drawSpending, drawInvestments, drawLiabilities, drawSubscriptions, drawAccounts, click, freshness };
+  return { drawNetWorth: guarded(drawNetWorth, lastKept), drawSpending: guarded(drawSpending), drawInvestments: guarded(drawInvestments), drawLiabilities: guarded(drawLiabilities), drawSubscriptions: guarded(drawSubscriptions), drawAccounts: guarded(drawAccounts), click, freshness };
 }
 
 // ---------------------------------------------------------------- pure helpers (checked by node scripts)
@@ -1198,21 +1366,13 @@ export function parseAmount(text) {
   return Number(t.replace(/,/g, ''));
 }
 
-// The local day (YYYY-MM-DD) of a moment, or null.
-export function localDay(iso) {
-  const t = Date.parse(iso);
-  if (!Number.isFinite(t)) return null;
-  const d = new Date(t);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
 // Which kept days are drawn as kept. A day kept before the newest connection was added holds only
 // the accounts there were then, while the rebuilt days and today hold every one: such days are
 // rebuilt instead. kept: the stored days before today, oldest first; items: the connections.
 // -> { until: the first day drawn as kept (rebuilt days end the day before), kept, anchor: the
 //    first kept day drawn, or null }
 export function keptDays(kept, items, t) {
-  const newest = (items || []).map((it) => localDay(it.createdAt)).filter(Boolean).sort().at(-1) || null;
+  const newest = (items || []).filter((it) => Number.isFinite(Date.parse(it.createdAt))).map((it) => localDay(new Date(it.createdAt))).sort().at(-1) || null;
   const first = kept[0]?.date;
   if (!first) return { until: t, kept: [], anchor: null };
   let until = newest && newest > first ? newest : first;
@@ -1224,5 +1384,5 @@ export function keptDays(kept, items, t) {
 function isoDaysAgo(days) {
   const t = new Date();
   t.setDate(t.getDate() - days);
-  return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+  return localDay(t);
 }

@@ -10,9 +10,11 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { BASES, preTaxRate } from './shared/income.js';
 import { addsUp } from './shared/paychecks.js';
+import { readJsonFile, writeSafely, inTurn, setAside } from './files.mjs';
 
 export function createIncome({ dataDir, fail, localDay }) {
   const file = path.join(dataDir, 'income.json');
+  const serial = inTurn();
 
   // Blank is null. The reasons name the field, never what was typed.
   function clean(b) {
@@ -40,25 +42,23 @@ export function createIncome({ dataDir, fail, localDay }) {
   }
 
   async function read() {
-    try {
-      const kept = JSON.parse(await fsp.readFile(file, 'utf8'));
-      // a file from before asOf was kept: the day it was written
-      return { ...clean(kept), asOf: kept.asOf || localDay((await fsp.stat(file)).mtime) };
-    } catch (err) {
-      if (err.code === 'ENOENT') return { ...clean({}), asOf: null };
-      throw err;
-    }
+    const kept = await readJsonFile(file, 'income');
+    if (!kept) return { ...clean({}), asOf: null };
+    // a file from before asOf was kept: the day it was written
+    return { ...clean(kept), asOf: kept.asOf || localDay((await fsp.stat(file)).mtime) };
   }
 
   async function handle(req, res, { readJson, send }) {
     if (req.method === 'GET') return send(res, 200, await read());
     if (req.method === 'PUT') {
-      const body = await readJson(req), x = clean(body), old = await read().catch(() => null); // one that cannot be read is replaced
-      x.asOf = old?.asOf && old.income === x.income && !body.keep ? old.asOf : localDay();
-      await fsp.mkdir(dataDir, { recursive: true });
-      const tmp = `${file}.${process.pid}.tmp`;
-      await fsp.writeFile(tmp, JSON.stringify(x, null, 2), { mode: 0o600 });
-      await fsp.rename(tmp, file);
+      const body = await readJson(req), x = clean(body);
+      await serial(async () => {
+        // one that cannot be read is set aside, and what was typed now takes its place
+        const old = await read().catch(async (err) => { if (err.code === 'DAMAGED') await setAside(file); return null; });
+        x.asOf = old?.asOf && old.income === x.income && !body.keep ? old.asOf : localDay();
+        await fsp.mkdir(dataDir, { recursive: true });
+        await writeSafely(file, JSON.stringify(x, null, 2));
+      });
       return send(res, 200, x);
     }
     throw fail(404, 'not found');

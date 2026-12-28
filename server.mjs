@@ -20,7 +20,9 @@ import { pipeline } from 'node:stream';
 import { createPlaid } from './plaid.mjs';
 import { createSubscriptions } from './subscriptions.mjs';
 import { createIncome } from './income.mjs';
-import { compute } from './shared/core.js';
+import { writeSafely, readJsonFile, inTurn, setAside, dailyCopies } from './files.mjs';
+import { compute, OZ_PER, FORM_KEYS } from './shared/core.js';
+import { localDay, realDay } from './shared/common.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 // PLAID_ENV_FILE picks another file: tests use .env.sandbox (Sandbox keys kept apart from the
@@ -80,25 +82,10 @@ const CONNECT_CSP = [
 
 const SYMBOLS = { gold: 'XAU', silver: 'XAG', platinum: 'XPT', palladium: 'XPD' };
 const METALS = Object.keys(SYMBOLS);
-const FORMS = ['bar', 'coin', 'round', 'other'];
 const HOME = '/ui/wada/'; // the app: the one design
 const THEMES = ['auto', 'light', 'dark'];
 const MOTIONS = ['none', 'lively', 'bold'];
-const OZ_PER = { oz: 1, g: 1 / 31.1034768, kg: 1000 / 31.1034768 };
 const CHANGE_DAYS = [1, 7, 30]; // how far back the dashboard's change line can look
-
-// Today as YYYY-MM-DD by this machine's clock, not UTC.
-function localDay(d = new Date()) {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
-// A YYYY-MM-DD that is a day on the calendar (not 2026-02-30, not year 0000).
-function realDay(s) {
-  if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
-  const [y, m, d] = s.split('-').map(Number);
-  const t = new Date(Date.UTC(y, m - 1, d));
-  return t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d;
-}
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -122,14 +109,9 @@ const MIME = {
 // ---------------------------------------------------------------- inventory
 
 async function readStack() {
-  try {
-    const stack = JSON.parse(await fsp.readFile(STACK_FILE, 'utf8'));
-    if (!Array.isArray(stack.items)) stack.items = [];
-    return stack;
-  } catch (err) {
-    if (err.code === 'ENOENT') return { version: 1, items: [] };
-    throw err;
-  }
+  const stack = (await readJsonFile(STACK_FILE, 'purchases')) || { version: 1, items: [] };
+  if (!Array.isArray(stack.items)) stack.items = [];
+  return stack;
 }
 
 // Every write goes to a temp file of its own first, and the day's first write keeps a
@@ -140,34 +122,26 @@ async function writeStack(stack) {
   const backup = path.join(BACKUP_DIR, `stack-${day}.json`);
   if (fs.existsSync(STACK_FILE) && !fs.existsSync(backup)) {
     await fsp.copyFile(STACK_FILE, backup);
+    await fsp.chmod(backup, 0o600);
   }
   stack.version = 1;
   stack.updatedAt = new Date().toISOString();
-  const tmp = `${STACK_FILE}.${process.pid}.${crypto.randomUUID()}.tmp`;
-  try {
-    await fsp.writeFile(tmp, JSON.stringify(stack, null, 2));
-    await fsp.rename(tmp, STACK_FILE);
-  } catch (err) {
-    await fsp.rm(tmp, { force: true }).catch(() => {});
-    throw err;
-  }
+  await writeSafely(STACK_FILE, JSON.stringify(stack, null, 2));
 }
 
 // Every change to the inventory reads, changes and writes stack.json before the next one starts,
 // so two saves at once cannot undo each other. fn gets the stack as it is on disk now.
-let stackQueue = Promise.resolve();
+const stackTurn = inTurn();
 let stackPending = 0; // changes queued or running: the server does not stop in the middle of one
 function changeStack(fn) {
   stackPending++;
-  const run = stackQueue.then(async () => {
+  return stackTurn(async () => {
     try {
       return await fn(await readStack());
     } finally {
       stackPending--;
     }
   });
-  stackQueue = run.catch(() => {});
-  return run;
 }
 
 function fail(status, message) {
@@ -203,7 +177,7 @@ function cleanItem(input, prev = {}) {
   const given = (v) => v != null && v !== '';
   if (given(src.metal) && !METALS.includes(src.metal)) throw fail(400, `metal must be one of ${METALS.join(', ')}`);
   const metal = given(src.metal) ? src.metal : 'gold';
-  const form = FORMS.includes(src.form) ? src.form : 'other';
+  const form = FORM_KEYS.includes(src.form) ? src.form : 'other';
   if (given(src.weightUnit) && !Object.hasOwn(OZ_PER, src.weightUnit)) throw fail(400, `weightUnit must be one of ${Object.keys(OZ_PER).join(', ')}`);
   const weightUnit = given(src.weightUnit) ? src.weightUnit : 'oz';
   const weight = num(src.weight, 'weight', { exclusive: true });
@@ -213,7 +187,7 @@ function cleanItem(input, prev = {}) {
   const gift = src.gift === true || src.gift === 'true';
   const costPerUnit = gift ? 0 : num(src.costPerUnit ?? 0, 'costPerUnit');
   let date = gift ? undefined : localDay(); // a purchase sent without a day is stamped with today
-  if (!gift && /^\d{4}-\d{2}-\d{2}$/.test(src.date || '')) {
+  if (!gift && given(src.date)) {
     if (!realDay(src.date)) throw fail(400, `${src.date} is not a date on the calendar`);
     if (src.date > date) throw fail(400, 'The purchase date cannot be after today.');
     date = src.date;
@@ -252,7 +226,10 @@ function cleanItem(input, prev = {}) {
 //   marks    the pair of colours Allocation's marks take: 'own' (the combination's), or a pair's id
 //            in ui/wada/palettes.js (PAIRS), which decides what an id it does not know means
 //   order    how the Accounts page is arranged: { items: [itemId...], accounts: [account_id...] }
+//   budget   the budgets on Spending: { payer, card (account_ids), day (the statement's, when the bank sends none),
+//            extra: the same three for the second card and the name typed for its budget, or null }
 const ids = (v) => [...new Set((Array.isArray(v) ? v : []).filter((x) => /^[\w-]{1,100}$/.test(x)))].slice(0, 1000);
+const cardPair = (p) => ({ payer: ids([p?.payer])[0] || null, card: ids([p?.card])[0] || null, day: Number.isInteger(p?.day) && p.day >= 1 && p.day <= 31 ? p.day : null });
 function cleanSettings(s = {}) {
   const palette = Number(s.palette);
   return {
@@ -262,13 +239,19 @@ function cleanSettings(s = {}) {
     motion: MOTIONS.includes(s.motion) ? s.motion : 'none',
     marks: /^[a-z-]{1,40}$/.test(s.marks || '') ? s.marks : 'own',
     order: { items: ids(s.order?.items), accounts: ids(s.order?.accounts) },
+    budget: { ...cardPair(s.budget), extra: s.budget?.extra?.payer && s.budget.extra.card ? { ...cardPair(s.budget.extra), name: typeof s.budget.extra.name === 'string' ? s.budget.extra.name.trim().slice(0, 40) : '' } : null },
   };
 }
 
+// Reads and saves take turns (settingsTurn), so two saves at once keep both. A damaged file is moved
+// aside rather than written over, and the settings start again from the defaults.
+const settingsTurn = inTurn();
 async function readSettings() {
   try {
-    return cleanSettings(JSON.parse(await fsp.readFile(SETTINGS_FILE, 'utf8')));
-  } catch {
+    return cleanSettings(await readJsonFile(SETTINGS_FILE, 'settings'));
+  } catch (err) {
+    if (err.code !== 'DAMAGED') throw err;
+    console.log(`The settings file was damaged. It is kept as ${path.basename(await setAside(SETTINGS_FILE))}, and the settings start again from the defaults.`);
     return cleanSettings();
   }
 }
@@ -636,7 +619,17 @@ function guard(req) {
   }
 }
 
+// The first request of a day waits for that day's copies (files.mjs), so they are made before
+// anything changes the files.
+let copied = { day: null, done: null };
+function todaysCopies() {
+  const day = localDay();
+  if (copied.day !== day) copied = { day, done: dailyCopies(DATA_DIR, day) };
+  return copied.done;
+}
+
 async function api(req, res, url) {
+  await todaysCopies();
   const parts = url.pathname.split('/').filter(Boolean); // ['api', 'items', id]
   const [, resource, rawId] = parts;
   let id = rawId;
@@ -666,14 +659,16 @@ async function api(req, res, url) {
   if (resource === 'income' && parts.length === 2) return pay.handle(req, res, { readJson, send });
 
   if (resource === 'settings') {
-    if (req.method === 'GET') return send(res, 200, await readSettings());
+    if (req.method === 'GET') return send(res, 200, await settingsTurn(readSettings));
     if (req.method === 'PUT') {
       // only what the request names changes
       const body = await readJson(req);
-      const settings = cleanSettings({ ...(await readSettings()), ...(body && typeof body === 'object' ? body : {}) });
-      await fsp.mkdir(DATA_DIR, { recursive: true });
-      await fsp.writeFile(SETTINGS_FILE, JSON.stringify(settings, null, 2));
-      return send(res, 200, settings);
+      return send(res, 200, await settingsTurn(async () => {
+        const settings = cleanSettings({ ...(await readSettings()), ...(body && typeof body === 'object' ? body : {}) });
+        await fsp.mkdir(DATA_DIR, { recursive: true });
+        await writeSafely(SETTINGS_FILE, JSON.stringify(settings, null, 2));
+        return settings;
+      }));
     }
   }
 
@@ -859,6 +854,9 @@ server.on('error', (err) => {
   }
   throw err;
 });
+
+// Files from before they were made readable by this user only.
+for (const file of [STACK_FILE, SETTINGS_FILE, ...(await fsp.readdir(BACKUP_DIR).catch(() => [])).map((f) => path.join(BACKUP_DIR, f))]) await fsp.chmod(file, 0o600).catch(() => {});
 
 server.listen(PORT, HOST, () => {
   console.log(`Portfolio Tracker is running at http://${HOST}:${PORT}  (Ctrl+C to stop)`);

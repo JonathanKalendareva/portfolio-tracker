@@ -3,6 +3,7 @@
 // connection: update mode, nothing new is used). Every Plaid call is the server's; this page only
 // holds the short-lived link token while Link is open, and hands the public token straight back.
 import { keepAlive } from '/ui/alive.js';
+import { call, esc } from '/shared/common.js';
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -19,14 +20,6 @@ try {
 // the server stops a little after the last page of the app closes; this page counts as one
 keepAlive();
 
-async function call(method, url, body) {
-  const res = await fetch(url, { method, headers: body === undefined ? {} : { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
-  let data = null;
-  try { data = await res.json(); } catch { /* empty */ }
-  if (!res.ok) throw Object.assign(new Error(data?.error || `The server answered ${res.status}`), { status: res.status, data });
-  return data;
-}
-
 // Plaid Link's reports go to the server's log (session id, institution, error codes): never tokens.
 const report = (kind, extra) => call('POST', '/api/plaid/link-event', { kind, itemId, ...extra }).catch(() => {});
 
@@ -36,7 +29,6 @@ function showError(text) {
 }
 
 function li(html) { const el = document.createElement('li'); el.innerHTML = html; return el; }
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
 let state = null;
 let handler = null;
@@ -137,9 +129,9 @@ async function onSuccess(publicToken, metadata) {
   // update mode: the connection already has its token; nothing is exchanged (ITEM-003)
   saving();
   try {
-    await call('POST', '/api/finance/refresh', { itemId, brief: true }); // brief: answered without the figures
+    const { read } = await call('POST', '/api/finance/refresh', { itemId, brief: true }); // brief: answered without the figures
     const name = state.items.find((x) => x.itemId === itemId)?.institutionName || 'The connection';
-    showDone(mode === 'accounts' ? `${name}: accounts updated` : `${name} is reconnected`, 'Its balances and activity are being read again.');
+    showDone(mode === 'accounts' ? `${name}: accounts updated` : `${name} is reconnected`, read ? 'Its balances and activity were just read again.' : 'Its balances and activity could not be read just now. Wait a minute, then press Refresh on the Accounts page.');
   } catch (err) {
     await recover(`The sign-in worked, but reading the connection again did not: ${err.message} Refresh on the Accounts page tries again.`);
   }

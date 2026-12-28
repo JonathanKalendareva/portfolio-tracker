@@ -8,10 +8,10 @@ import { financeViews } from './finance.js';
 import { subscriptions } from '/shared/subscriptions.js';
 import { income } from '/shared/income.js';
 import { keepAlive } from '/ui/alive.js';
+import { esc, niceStep } from '/shared/common.js';
 
 const P = window.WadaPalettes;
 const $ = (id) => document.getElementById(id);
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const plural = (n, one, many = one + 's') => `${fmt.num(n)} ${n === 1 ? one : many}`;
 
 // ---- what is remembered: palette and theme on the server (and here, for the first paint); the sort only here
@@ -162,7 +162,6 @@ function grouping(s) {
 // What was paid, against the metal's worth at spot on the purchase day.
 const overSpot = (x) => (x == null ? '' : x >= 0 ? `${fmt.usd(x)} over spot` : `${fmt.usd(-x)} under spot`);
 
-const niceStep = (x) => { const p = 10 ** Math.floor(Math.log10(x)); const f = x / p; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p; };
 
 // Spot now against the average spot on the purchase days, per ounce: a bullet graph whose scale
 // does not start at zero, so spot now is a dot and the average a tick (Stephen Few's specification).
@@ -210,7 +209,7 @@ function drawTop() {
   if (!busy && ui.spinner) { ui.spinner.stop(); ui.spinner = null; }
   $('envtag').hidden = !(finance.data?.configured && finance.data.env === 'sandbox');
   money.freshness(); // "Updated 3m ago" / "Updating…" under a money page's headline
-  const note = [store.error || (store.outdated ? 'The Portfolio Tracker that is running is older than this page. Quit Portfolio Tracker and open it again: until then the newer details of a purchase are not saved.' : ''), moneyNote()]
+  const note = [esc(store.error || '') || (store.outdated ? 'The Portfolio Tracker that is running is older than this page. Quit Portfolio Tracker and open it again: until then the newer details of a purchase are not saved.' : ''), ROUTES[ui.route] && !DRAW[ui.route] ? esc(ui.failed || '') : '', moneyNote()]
     .filter(Boolean).join(' ');
   // set only when it changes: it is a live region, and this runs on every draw
   if (note !== ui.banner) {
@@ -706,7 +705,10 @@ async function pickFile(file) {
     const skips = skipped.length ? ` ${plural(skipped.length, 'purchase')} will be skipped${why ? `: ${why}` : ''}.` : '';
     if (!items.length) throw new Error(`That backup holds no purchases.${skips}`);
     ui.importing = { json, count: items.length };
-    $('import-found').textContent = `${file.name} holds ${plural(items.length, 'purchase')}.${skips}`;
+    // those with no date that can be read would be measured from today: say which, before anything is added
+    const undated = items.undated || [], some = undated.slice(0, 5).map((x) => String(x.name || 'no name').slice(0, 60)).join(', ');
+    const dated = undated.length ? ` ${plural(undated.length, 'purchase')} without a date that can be read will be dated today: ${some}${undated.length > 5 ? ` and ${undated.length - 5} more` : ''}. Set the right day on each afterwards, or its gain counts from today.` : '';
+    $('import-found').textContent = `${file.name} holds ${plural(items.length, 'purchase')}.${skips}${dated}`;
     $('import-ask').hidden = false;
     $('import-sure').hidden = true;
     document.querySelector('[data-act="import-replace"]').hidden = store.items.length === 0;
@@ -768,8 +770,15 @@ function render() {
   drawTop();
   for (const r of Object.keys(ROUTES)) $('view-' + r).hidden = ui.route !== r;
   if (DRAW[ui.route]) DRAW[ui.route](view);
-  else if (ui.route === 'dashboard') drawDashboard();
-  else { if (ui.editing && ui.editing !== 'new' && !store.items.some((x) => x.id === ui.editing)) closeForm(false); drawTable(); reckon(); }
+  else {
+    // Gold and Purchases are drawn into parts of the page that stay, so a failure is said in the banner
+    let failed = '';
+    try {
+      if (ui.route === 'dashboard') drawDashboard();
+      else { if (ui.editing && ui.editing !== 'new' && !store.items.some((x) => x.id === ui.editing)) closeForm(false); drawTable(); reckon(); }
+    } catch (err) { console.error(err); failed = `This page could not be shown in full: ${err.message}. Reload to try again.`; }
+    if (failed !== ui.failed) { ui.failed = failed; drawTop(); }
+  }
   for (const k of open) view.querySelector(`details[data-keep="${CSS.escape(k)}"]`)?.setAttribute('open', '');
   if (ui.arriving && store.loaded) { ui.arriving = false; enter($('view-' + ui.route)); }
   if (key && document.activeElement?.dataset?.focus !== key) document.querySelector(`[data-focus="${CSS.escape(key)}"]`)?.focus();

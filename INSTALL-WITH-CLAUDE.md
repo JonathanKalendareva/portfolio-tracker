@@ -62,7 +62,10 @@ Skip this if you are already inside the repository. Suggest a folder that is **n
 ```bash
 git clone https://github.com/JonathanKalendareva/portfolio-tracker.git
 cd portfolio-tracker
+node --test                      # every test should pass
 ```
+
+The tests use made-up data in temporary folders and need no keys.
 
 ## Step 3. Plaid account **(person)**
 
@@ -153,8 +156,9 @@ If the folder is moved later, run the script again. Without the Dock app, double
 
 Tell them, in a few lines: how to open the app, that everything is in `data/` in this folder, that
 **Accounts → Export** makes a copy, and that the keys and `data/` must never be shared. On **Net
-worth** they can type in their income and say where their pay goes, to see savings rates; that stays
-in `data/` too. The rest is in [README.md](README.md).
+worth** they can type in their income and say where their pay goes, to see savings rates, and on
+**Spending → Set it up** they can choose the account and card for a budget; both stay in `data/` too. The
+app also keeps daily copies in `data/backups/` (the last 30), on the same disk only. The rest is in [README.md](README.md).
 
 ## If something goes wrong
 
@@ -165,9 +169,10 @@ in `data/` too. The rest is in [README.md](README.md).
 | A bank says "Something went wrong" | Check step 6, part 2. Then see <https://plaid.com/docs/link/troubleshooting/> |
 | A bank is not in the list | Not every bank is on Plaid, and some need extra steps: <https://plaid.com/docs/link/oauth/> |
 | "This connection's saved access cannot be opened" | The Keychain entry "Portfolio Tracker Plaid" is missing or locked. Unlock the Keychain and restart |
+| The app says a file is damaged | Do not open or edit it. Quit the app, run `node tools/restore.mjs` to list the daily copies (it shows names and days only), and ask them which day to put back |
 | Spending is empty after connecting | The first import is still running. Wait a few minutes and press refresh |
 
-**Updating later:** stop the app, run `git pull`, start it again. Rebuild the Dock app only if
+**Updating later:** stop the app, run `git pull`, run `node --test`, start it again. Rebuild the Dock app only if
 `tools/` changed. `data/` and `.env` are not touched.
 
 **Not on a Mac:** `node server.mjs` runs, but this is untested. The key that encrypts the bank

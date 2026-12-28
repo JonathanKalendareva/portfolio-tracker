@@ -10,7 +10,7 @@
 //   await store.update(id, { qty: 2 });
 //   await store.remove(id);                 // resolves to the removed item (for an undo: store.add(it))
 //   await store.refreshSpot(true);          // force a new price
-//   await store.importFile(file, 'merge' | 'replace');   // a Portfolio Tracker export or a MyOunces backup
+//   await store.importData(json, 'merge' | 'replace');   // a Portfolio Tracker export or a MyOunces backup
 //   store.exportUrl                         // GET it to download the inventory as JSON
 //
 // An item (one purchase of one product):
@@ -25,6 +25,8 @@
 //   spotAtPurchase is the spot price per ounce on the day it was bought. The server looks it up;
 //   send { spotAtPurchase, spotAtPurchaseSource: 'manual' } to set it by hand, or
 //   { spotAtPurchaseSource: 'auto' } to have it looked up again.
+
+import { call, localDay, realDay } from './common.js';
 
 export const OZ_PER = { oz: 1, g: 1 / 31.1034768, kg: 1000 / 31.1034768 };
 export const GRAMS_PER_OZ = 31.1034768;
@@ -82,10 +84,7 @@ export function toOz(weight, unit = 'oz') {
   return Number(weight) * (OZ_PER[unit] || 1);
 }
 
-export function today() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
+export const today = () => localDay();
 
 // A blank item for an add form.
 export function blankItem() {
@@ -411,21 +410,44 @@ const IMPORT_UNITS = {
   dwt: ['oz', 0.05],
 };
 
-// The local day of a date or time, or undefined when it is not one.
-function localDay(v) {
-  const d = new Date(v);
-  if (Number.isNaN(d.getTime())) return undefined;
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+// Reads the dates of one file: a function from a date as written to YYYY-MM-DD, or undefined when it
+// is not one. Besides that form: a time stamp, 2020/3/4, 3/4/2020, "Mar 4, 2020", "4 March 2020", or
+// milliseconds. 3/4/2020 is the month first, unless another date in the file can only be day first.
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const SHORT = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/;
+function dateReader(written) {
+  const short = written.map((v) => SHORT.exec(String(v ?? '').trim())).filter(Boolean);
+  const dayFirst = short.some((m) => m[1] > 12) && !short.some((m) => m[2] > 12);
+  const made = (y, m, d) => { const day = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`; return realDay(day) ? day : undefined; };
+  const moment = (v) => { const d = new Date(v); return Number.isNaN(d.getTime()) ? undefined : localDay(d); };
+  return (v) => {
+    if (typeof v === 'number') return v > 1e11 ? moment(v) : undefined;
+    const s = String(v ?? '').trim();
+    let m = /^(\d{4})[/.-](\d{1,2})[/.-](\d{1,2})$/.exec(s);
+    if (m) return made(m[1], m[2], m[3]);
+    if ((m = SHORT.exec(s))) return dayFirst ? made(m[3], m[2], m[1]) : made(m[3], m[1], m[2]);
+    // midnight is how a day alone is written as a time: that day, whatever the time zone
+    if ((m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2})(:00(\.0+)?)?(Z|[+-]\d{2}:?\d{2})?$/.exec(s)) && m[4] === '00:00') return made(m[1], m[2], m[3]);
+    if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:/.test(s)) return moment(s);
+    const month = MONTHS.indexOf((/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b/i.exec(s)?.[1] || '').toLowerCase()) + 1;
+    const day = /\b(\d{1,2})(st|nd|rd|th)?\b/i.exec(s)?.[1], year = /\b(\d{4})\b/.exec(s)?.[1];
+    return month && day && year ? made(year, month, day) : undefined;
+  };
 }
 
 // Accepts a Portfolio Tracker export ({ items }) or a MyOunces backup
 // ({ holdings, transactions, customProducts, dealers }) and returns items: an array, which also
 // carries skipped: [{ name, qty, why }] for what a MyOunces backup held that the app cannot take
-// (a metal other than the four, a weight in a unit it does not know).
+// (a metal other than the four, a weight in a unit it does not know), and undated: the items, gifts
+// aside, with no date that can be read. The server dates those today.
 export function parseBackup(json) {
   if (!json || typeof json !== 'object') throw new Error('That file is not a backup this app can read.');
-  if (Array.isArray(json.items)) return Object.assign([...json.items], { skipped: [] });
-  if (Array.isArray(json)) return Object.assign([...json], { skipped: [] });
+  const done = (items, skipped) => Object.assign(items, { skipped, undated: items.filter((x) => x && typeof x === 'object' && !x.date && x.gift !== true && x.gift !== 'true') });
+  const own = Array.isArray(json.items) ? json.items : Array.isArray(json) ? json : null;
+  if (own) {
+    const dateOf = dateReader(own.map((x) => x?.date));
+    return done(own.map((x) => (x && typeof x === 'object' && !Array.isArray(x) ? { ...x, date: dateOf(x.date) } : x)), []);
+  }
   if (!Array.isArray(json.holdings)) throw new Error('That file is not a backup this app can read.');
 
   const list = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
@@ -465,6 +487,7 @@ export function parseBackup(json) {
 
   const skipped = [];
   const txs = list(json.transactions).sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  const dateOf = dateReader(txs.map((t) => t.date));
   const lots = [];
   for (const t of txs) {
     if (t.type !== 'buy') continue;
@@ -476,7 +499,7 @@ export function parseBackup(json) {
       ...what,
       qty: Number(t.qty) || 1,
       costPerUnit: t.costUnknown ? 0 : Number(t.costPerUnit ?? (t.costTotal || 0) / (Number(t.qty) || 1)) || 0,
-      date: t.dateUnknown ? undefined : t.date,
+      date: t.dateUnknown ? undefined : dateOf(t.date),
       dealer: dealers.get(t.dealerId) || '',
       mint: t.mint || '',
       notes: t.notes || '',
@@ -500,28 +523,12 @@ export function parseBackup(json) {
     if (bought.has(h.productId)) continue;
     const what = describe(h.productId);
     if (what.why) { skipped.push({ name: what.name, qty: Number(h.qty) || 1, why: what.why }); continue; }
-    lots.push({ id: `holding-${h.id ?? h.productId}`, productId: h.productId, ...what, qty: Number(h.qty) || 1, costPerUnit: 0, date: h.addedAt ? localDay(h.addedAt) : undefined, dealer: '', mint: '', notes: '' });
+    lots.push({ id: `holding-${h.id ?? h.productId}`, productId: h.productId, ...what, qty: Number(h.qty) || 1, costPerUnit: 0, date: dateOf(h.addedAt), dealer: '', mint: '', notes: '' });
   }
-  return Object.assign(lots.filter((l) => l.qty > 0).map(({ productId, ...item }) => item), { skipped });
+  return done(lots.filter((l) => l.qty > 0).map(({ productId, ...item }) => item), skipped);
 }
 
 // ---------------------------------------------------------------- the store
-
-async function call(method, url, body) {
-  const res = await fetch(url, {
-    method,
-    headers: body === undefined ? {} : { 'content-type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  let data = null;
-  try {
-    data = await res.json();
-  } catch {
-    /* empty body */
-  }
-  if (!res.ok) throw Object.assign(new Error(data?.error || `The server answered ${res.status}`), { status: res.status });
-  return data;
-}
 
 const listeners = new Set();
 let timer = null;
@@ -642,16 +649,5 @@ export const store = {
     this._emit();
     this._freshChange();
     return items.length;
-  },
-
-  // file: a File from an <input type="file"> or a drop.
-  async importFile(file, mode = 'merge') {
-    let json;
-    try {
-      json = JSON.parse(await file.text());
-    } catch {
-      throw new Error('That file is not JSON.');
-    }
-    return this.importData(json, mode);
   },
 };
